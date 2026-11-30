@@ -113,6 +113,21 @@ export interface MyTableRow {
   i_am_host: boolean;
 }
 
+/** What leaving a started draft answers. `room_deleted` is true when the player was the last real one in it. */
+export interface LeaveStartedResult {
+  left: boolean;
+  already?: boolean;
+  status: TableStatus | 'deleted';
+  room_deleted?: boolean;
+}
+
+/** Where a public draft stands for this player: is it running, are they in it, and did they leave it. */
+export interface MyDraftState {
+  status: TableStatus;
+  i_joined: boolean;
+  i_left: boolean;
+}
+
 /** One card on the homepage's "open games" list (safe for signed-out visitors: names only, never emails). */
 export interface OpenGameRow {
   draft_id: string;
@@ -337,6 +352,13 @@ export const publicPlayApi = {
   /** The homepage list of games people can join. Works for signed-out visitors too. */
   openGames: (limit = 12) => rpc<OpenGameRow[]>('list_open_games_preview', { p_limit: limit }),
   quickLeave: (draftId: string) => rpc<{ left: boolean; match_cancelled: boolean }>('quick_match_leave', { p_draft_id: draftId }),
+  /**
+   * Leave a draft that has already started. The player's seat is played for them from then on, so nobody waits on
+   * them, and they can start or join another game straight away. The last real player to leave deletes the room.
+   */
+  leaveStartedDraft: (draftId: string) => rpc<LeaveStartedResult>('leave_started_draft', { p_draft_id: draftId }),
+  /** Is this public draft running, is this player in it, and did they leave it? Null if it isn't a public draft. */
+  myDraftState: (draftId: string) => rpc<MyDraftState | null>('get_my_draft_state', { p_draft_id: draftId }),
 
   adminQuickPool: () => rpc<QuickPoolEntry[]>('admin_list_quick_pool'),
   adminSetQuickEnabled: (id: string, enabled: boolean) => rpc<void>('admin_set_quick_pool_enabled', { p_id: id, p_enabled: enabled }),

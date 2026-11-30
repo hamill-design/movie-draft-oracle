@@ -392,6 +392,10 @@ async function loadPublicPlay(db) {
   if (existsSync(new URL('20261124140000_kick_player.sql', MIGRATIONS))) {
     await db.exec(readMigration('20261124140000_kick_player.sql'));
   }
+  // Leave a started draft, and a draft that never stalls on a bot.
+  if (existsSync(new URL('20261130100000_abandon_draft.sql', MIGRATIONS))) {
+    await db.exec(readMigration('20261130100000_abandon_draft.sql'));
+  }
 }
 
 /** `$$`-quoted function (the live helpers use $$ rather than $function$). */
