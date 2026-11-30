@@ -44,6 +44,8 @@ import { inviteApi } from '@/lib/inviteApi';
 import { InviteSeatDialog } from '@/components/draft-board/InviteSeatDialog';
 import { RevokeInviteButton } from '@/components/draft-board/RevokeInviteButton';
 import { MAX_PRIVATE_SEATS, describeClock } from '@/config/publicPlay';
+import { useMyDraftState } from '@/hooks/useMyDraftState';
+import { LeaveStartedDraftButton, LeftDraftNotice } from '@/components/draft-board/LeaveStartedDraft';
 
 interface MultiplayerDraftInterfaceProps {
   draftId?: string;
@@ -615,6 +617,11 @@ export const MultiplayerDraftInterface = ({
   // Check if draft has been started (has turn order)
   const draftHasStarted = draft?.turn_order && draft.turn_order.length > 0;
 
+  // A started public draft can be left. The draft's own data doesn't say who left, so ask once. Private drafts and
+  // lobbies are never asked about. Someone who left only looks at the board: no picks, no "your turn", no clock.
+  const { state: myDraftState } = useMyDraftState(draft?.id, isPublicTable && !!draftHasStarted && !draft?.is_complete);
+  const iLeft = myDraftState?.i_left === true;
+
   // Helper: Get players in turn order (for display)
   // Use turn_order first round if available; sort by pick_number for stable order.
   // Once draft has started, keep using last known turn order (ref) so rows don't flip when reload returns partial state.
@@ -1064,6 +1071,14 @@ export const MultiplayerDraftInterface = ({
         </div>
       </div>
 
+      {iLeft && (
+        <div className="w-full px-4 lg:px-12 pb-4">
+          <div className="w-full max-w-[1400px] mx-auto">
+            <LeftDraftNotice />
+          </div>
+        </div>
+      )}
+
       {draftHasStarted && (
         <InteractiveDraftBoard
           players={interactiveBoardModel.boardPlayers}
@@ -1073,7 +1088,7 @@ export const MultiplayerDraftInterface = ({
           draftOption={getCleanActorName(draft.option)}
           currentPlayer={currentTurnBoardPlayer}
           railParticipants={railParticipants}
-          isMyTurn={isMyTurn && !isComplete}
+          isMyTurn={isMyTurn && !isComplete && !iLeft}
           pickerState={pickerState}
           movies={movies}
           moviesLoading={moviesLoading}
@@ -1104,7 +1119,7 @@ export const MultiplayerDraftInterface = ({
             isComplete={isComplete}
             draftHasStarted={Boolean(draftHasStarted)}
             isHost={isHost}
-            isMyTurn={isMyTurn}
+            isMyTurn={isMyTurn && !iLeft}
             currentTurnPlayer={currentTurnPlayer}
             participants={participants}
             sortedParticipants={getParticipantsSortedByCreatedAt}
@@ -1121,13 +1136,13 @@ export const MultiplayerDraftInterface = ({
             onOpenSeat={isHost ? () => setInviteOpen(true) : undefined}
             // When a bot is picking, the Draft Status card says so ("X is thinking…"); the board no longer does.
             aiThinking={
-              draftHasStarted && !isComplete && (isAITurn || currentTurnIsAI)
+              draftHasStarted && !isComplete && !iLeft && (isAITurn || currentTurnIsAI)
                 ? { name: currentTurnPlayer?.participant_name ?? 'The AI', analyzing: aiPicking }
                 : null
             }
             // The pick countdown lives in the Draft Status card, inside the turn panel (not on a bot's turn).
             timer={
-              draftHasStarted && !isComplete && clock.enabled && !currentTurnIsAI
+              draftHasStarted && !isComplete && !iLeft && clock.enabled && !currentTurnIsAI
                 ? {
                     secondsLeft: clock.secondsLeft,
                     pickClockSeconds: clock.pickClockSeconds,
@@ -1156,6 +1171,13 @@ export const MultiplayerDraftInterface = ({
               ) : null
             }
           />
+          )}
+          {isPublicTable && draftHasStarted && !isComplete && !iLeft && myDraftState?.i_joined === true && (
+            <LeaveStartedDraftButton
+              draftId={draft.id}
+              botTurn={Boolean(isAITurn || currentTurnIsAI)}
+              turnKey={`${draft.id}:${draft.current_pick_number ?? ''}`}
+            />
           )}
           {isHost && tableKind === 'private' && !draftHasStarted && !isComplete && (
             <InviteSeatDialog
