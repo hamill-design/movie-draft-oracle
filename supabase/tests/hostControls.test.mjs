@@ -31,6 +31,7 @@ async function fresh() {
     const j = await call(who, 'quick_join');
     const id = j.found ? j.draft_id : (await call(who, 'quick_start')).draft_id;
     await here(id, who);
+    await call(who, 'set_my_ready', id, true);   // ready, so the host's Start keeps them
     return id;
   }
   async function lobbyOf(count) {
@@ -50,6 +51,7 @@ async function fresh() {
       const p = await mk();
       await call(p, 'join_public_table', r.draft_id);
       await here(r.draft_id, p);
+      await call(p, 'set_my_ready', r.draft_id, true);   // ready, so the host's Start keeps them
       players.push(p);
     }
     return { players, id: r.draft_id };
@@ -126,21 +128,21 @@ describe('the host starts: bots, and who counts as ready', () => {
     for (const p of [a, b]) assert.equal((await notes(p.id, 'match_found')).length, 0);
   });
 
-  test('someone who has wandered off is the only one asked; the people in the lobby are not', async () => {
-    const { openTable, call, away, started, notes, draft, people } = await fresh();
+  test('on a live draft only the players who pressed Ready are kept: the others are left out and told', async () => {
+    const { openTable, call, started, notes, draft, humans, bots } = await fresh();
     const { players: [host, a, b], id } = await openTable(3, { size: 3, clock: 60 });
-    await away(id, b);
+    await call(b, 'set_my_ready', id, false);                  // b took it back
     const r = await call(host, 'start_public_table', id, true);
-    assert.equal(r.status, 'ready_check');
-    assert.equal(await started(id), false);
-    assert.equal((await notes(b.id, 'match_found')).length, 1);
-    assert.equal((await notes(a.id, 'match_found')).length, 0);
-    assert.ok((await draft(id)).ready_check_expires_at);
-    const ready = (await people(id)).filter((p) => p.ready_at).map((p) => p.user_id).sort();
-    assert.deepEqual(ready, [host.id, a.id].sort(), 'the ones who are here count as ready');
-
-    const done = await call(b, 'confirm_ready', id);
-    assert.equal(done.result.status, 'started');
+    assert.equal(r.status, 'started', 'no 15-second check: it starts at once');
+    assert.equal(await started(id), true);
+    assert.equal((await draft(id)).ready_check_expires_at, null);
+    assert.deepEqual((await humans(id)).map((p) => p.user_id).sort(), [host.id, a.id].sort(), 'the host and the ready player stay');
+    assert.equal((await bots(id)).length, 1, 'a bot takes the seat that was left');
+    const told = await notes(b.id, 'removed_from_table');
+    assert.equal(told.length, 1);
+    assert.equal(told[0].title, 'You weren\'t ready');
+    assert.equal((await notes(a.id, 'removed_from_table')).length, 0);
+    assert.equal((await notes(b.id, 'match_found')).length, 0, 'nobody is asked anything first');
   });
 
   test('a slow draft never asks anyone, even someone who is away', async () => {
@@ -153,19 +155,16 @@ describe('the host starts: bots, and who counts as ready', () => {
     assert.equal((await notes(a.id, 'match_found')).length, 0);
   });
 
-  test('an expired check finishes the draft without the person who never answered; a bot takes their seat', async () => {
-    const { openTable, call, away, db, sweepTables, humans, bots, started, notes } = await fresh();
+  test('a player who readied up and then closed their page is kept: their seat and session stay in the draft', async () => {
+    const { openTable, call, away, humans, bots, started, notes } = await fresh();
     const { players: [host, a, b], id } = await openTable(3, { size: 4, clock: 60 });
-    await away(id, b);
-    await call(host, 'start_public_table', id, true);
-    await db.query(`UPDATE public.drafts SET ready_check_expires_at = now() - interval '1 second' WHERE id = $1`, [id]);
-    const r = await sweepTables();
-    assert.equal(r.started, 1);
+    await away(id, b);                                          // b pressed Ready earlier, then wandered off
+    const r = await call(host, 'start_public_table', id, true);
+    assert.equal(r.status, 'started');
     assert.equal(await started(id), true);
-    assert.equal((await humans(id)).length, 2);
-    assert.equal((await bots(id)).length, 2, 'the seat they left and the one nobody took');
-    assert.equal((await notes(b.id, 'removed_from_table')).length, 1);
-    void a;
+    assert.deepEqual((await humans(id)).map((p) => p.user_id).sort(), [host.id, a.id, b.id].sort(), 'all three humans stay');
+    assert.equal((await bots(id)).length, 1, 'only the seat nobody took gets a bot');
+    assert.equal((await notes(b.id, 'removed_from_table')).length, 0);
   });
 });
 
@@ -298,10 +297,9 @@ describe('the host changes the draft before it starts', () => {
   });
 
   test('not once the draft has started, and not while a ready check is running', async () => {
-    const { openTable, call, away } = await fresh();
+    const { openTable, call, db } = await fresh();
     const live = await openTable(2, { size: 2, clock: 60 });
-    await away(live.id, live.players[1]);
-    await call(live.players[0], 'start_public_table', live.id, true);   // a check begins
+    await db.query(`UPDATE public.drafts SET ready_check_expires_at = now() + interval '10 seconds' WHERE id = $1`, [live.id]);   // a check is running
     await assert.rejects(() => call(live.players[0], 'set_table_settings', live.id, 3), /about to start/);
 
     const slow = await openTable(2, { size: 2, clock: 3600 });

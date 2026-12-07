@@ -315,9 +315,9 @@ describe('Quick Match: the host starts, bots and the ready check', () => {
   test('when everyone is in the lobby, the host\'s Start begins at once: 20 picks, rated, 90-second clock', async () => {
     const { call, draft, status, lobbyOf, here } = await fresh();
     const { players, id } = await lobbyOf(4);
-    for (const p of players) await here(id, p);
+    for (const p of players) { await here(id, p); await call(p, 'set_my_ready', id, true); }
     const r = await call(players[0], 'start_public_table', id, true);
-    assert.equal(r.status, 'started', 'being in the lobby is being ready: no check');
+    assert.equal(r.status, 'started', 'everyone pressed Ready: no check, it starts at once');
     assert.equal(r.rated, true);
     assert.equal(r.bots_added, 0);
     const d = await draft(id);
@@ -326,34 +326,34 @@ describe('Quick Match: the host starts, bots and the ready check', () => {
     assert.equal(await status(id, players[0]), 'active');
   });
 
-  test('someone whose page is closed gets a 15-second check; if they never answer, the rest play and a bot takes the seat', async () => {
-    const { call, draft, people, notes, sweep, backdate, lobbyOf, here } = await fresh();
+  test('only the players who pressed Ready are kept: the one who did not is left out, told, and a bot takes the seat', async () => {
+    const { call, draft, people, notes, lobbyOf, here } = await fresh();
     const { players, id } = await lobbyOf(4);
-    for (const p of players.slice(0, 3)) await here(id, p);
+    for (const p of players.slice(0, 3)) { await here(id, p); await call(p, 'set_my_ready', id, true); }
     const r = await call(players[0], 'start_public_table', id, true);
-    assert.equal(r.status, 'ready_check');
-    assert.equal((await notes(players[3].id, 'match_found')).length, 1, 'only the absent player is asked');
-    assert.equal((await notes(players[1].id, 'match_found')).length, 0, 'people who are here are not');
-    await backdate(id, `ready_check_expires_at = now() - interval '1 second'`);
-    const out = await sweep();
-    assert.equal(out.started, 1);
+    assert.equal(r.status, 'started', 'no 15-second check');
     const ps = await people(id);
     assert.equal(ps.filter((p) => !p.is_ai).length, 3);
     assert.equal(ps.filter((p) => p.is_ai).length, 1, 'a bot fills the seat they left');
-    assert.equal((await notes(players[3].id, 'removed_from_table')).length, 1);
+    const told = await notes(players[3].id, 'removed_from_table');
+    assert.equal(told.length, 1);
+    assert.equal(told[0].title, "You weren't ready");
+    assert.equal((await notes(players[1].id, 'removed_from_table')).length, 0);
     assert.equal((await draft(id)).rated, true, '3 real players: still rated');
   });
 
-  test('the absent player can still confirm in time: then everyone plays', async () => {
+  test('a player who pressed Ready and then closed their page is kept in the draft', async () => {
     const { call, people, lobbyOf, here } = await fresh();
     const { players, id } = await lobbyOf(2);
     await here(id, players[0]);
-    await call(players[0], 'start_public_table', id, true);
-    const done = await call(players[1], 'confirm_ready', id);
-    assert.equal(done.result.status, 'started');
-    assert.equal(done.result.bots_added, 2);
-    assert.equal(done.result.rated, true);
-    assert.equal((await people(id)).length, 4);
+    await call(players[1], 'set_my_ready', id, true);      // then their page closes: they never "answer" again
+    const r = await call(players[0], 'start_public_table', id, true);
+    assert.equal(r.status, 'started');
+    assert.equal(r.bots_added, 2);
+    assert.equal(r.rated, true);
+    const ps = await people(id);
+    assert.equal(ps.length, 4);
+    assert.equal(ps.filter((p) => !p.is_ai).length, 2, 'both real players are in');
   });
 
   test('nothing starts by itself, however long the lobby waits: no countdown, no bots arriving, no ready check', async () => {
@@ -387,14 +387,12 @@ describe('Quick Match: the host starts, bots and the ready check', () => {
     await assert.rejects(call(players[0], 'quick_match_practice', id), /does not exist|not exist/);
   });
 
-  test('if a ready check leaves only one real player, the game is unrated and bots fill the table', async () => {
-    const { call, draft, people, sweep, backdate, lobbyOf, here } = await fresh();
+  test('if nobody else is ready, the game is unrated and bots fill the table', async () => {
+    const { call, draft, people, lobbyOf, here } = await fresh();
     const { players, id } = await lobbyOf(2);
     await here(id, players[0]);
-    await call(players[0], 'start_public_table', id, true); // the other player is away and never answers
-    await backdate(id, `ready_check_expires_at = now() - interval '1 second'`);
-    const out = await sweep();
-    assert.equal(out.started, 1);
+    const r = await call(players[0], 'start_public_table', id, true); // the other player never pressed Ready
+    assert.equal(r.status, 'started');
     assert.equal((await draft(id)).rated, false, 'one real player cannot make a rated game');
     const ps = await people(id);
     assert.equal(ps.length, 4);
@@ -494,9 +492,9 @@ describe('Quick Match: the whole journey', () => {
     const { db, call, draft, status, lobbyOf, here } = await fresh();
     const { players, id } = await lobbyOf(2);
     await here(id, players[0]);
-    await call(players[0], 'start_public_table', id, true);   // the other player's page is closed: a check begins
-    const started = await call(players[1], 'confirm_ready', id);
-    assert.equal(started.result.status, 'started');
+    await call(players[1], 'set_my_ready', id, true);          // the other player readied up, then closed their page
+    const started = await call(players[0], 'start_public_table', id, true);
+    assert.equal(started.status, 'started');
 
     // Everyone walks away: the referee plays all 20 picks (humans auto-pick, bots are bots).
     let guard = 0;

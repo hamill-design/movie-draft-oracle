@@ -132,8 +132,8 @@ describe('kick_player', () => {
     await assert.rejects(call(host, 'kick_player', id, ann.id), /about to start/);
     await db.query(`UPDATE public.drafts SET ready_check_expires_at = NULL WHERE id = $1`, [id]);
 
-    // everyone is on the page, so Start begins the draft at once (nobody needs the 15-second check)
-    await db.query(`UPDATE public.draft_participants SET last_seen_at = now() WHERE draft_id = $1`, [id]);
+    // Ann pressed Ready, so Start keeps her and begins the draft at once
+    await call(ann, 'set_my_ready', id, true);
     await call(host, 'start_public_table', id, true);
     await assert.rejects(call(host, 'kick_player', id, ann.id), /before the draft starts/);
     assert.ok((await people(id)).some((p) => p.user_id === ann.id), 'Ann is still in the draft');

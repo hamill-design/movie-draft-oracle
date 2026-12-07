@@ -30,6 +30,7 @@ async function fresh() {
     const j = await call(who, 'quick_join');
     const id = j.found ? j.draft_id : (await call(who, 'quick_start')).draft_id;
     await here(id, who);
+    await call(who, 'set_my_ready', id, true);   // ready, so the host's Start keeps them
     return id;
   }
   async function lobbyOf(count) {
@@ -48,6 +49,7 @@ async function fresh() {
       const p = await mk();
       await call(p, 'join_public_table', r.draft_id);
       await here(r.draft_id, p);
+      await call(p, 'set_my_ready', r.draft_id, true);   // ready, so the host's Start keeps them
       players.push(p);
     }
     return { players, id: r.draft_id };
@@ -269,6 +271,7 @@ describe('the host starts a table that has invitations out', () => {
     await call(host, 'invite_to_draft', id, [friend.email]);
     await call(friend, 'join_public_table', id);
     await here(id, friend);
+    await call(friend, 'set_my_ready', id, true);   // a friend readies up like everyone else
     const r = await call(host, 'start_public_table', id, true);
     assert.equal(r.status, 'started');
     assert.equal(await started(id), true);

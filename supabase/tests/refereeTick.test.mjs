@@ -344,10 +344,9 @@ describe('referee-tick edge function', () => {
       const { draft_id } = await rpcJson(db, 'quick_start');
       await actAs(db, b);
       await rpcJson(db, 'quick_join');
-      // The host presses Start; the other player's page isn't open, so they are asked to confirm.
-      await actAs(db, a);
-      const started = await rpcJson(db, 'start_public_table', draft_id, true);
-      assert.equal(started.status, 'ready_check');
+      // A ready check that was already running when the game changed to Ready up (nothing begins one any more, but
+      // one that is still there must still be finished by the sweep).
+      await db.query(`UPDATE public.draft_participants SET ready_at = now() WHERE draft_id = $1 AND user_id = $2`, [draft_id, a.id]);   // the host who pressed Start
       await db.query(`UPDATE public.drafts SET ready_check_expires_at = now() - interval '1 second' WHERE id = $1`, [draft_id]);
 
       const res = await call({ sweep: true }, asScheduler);

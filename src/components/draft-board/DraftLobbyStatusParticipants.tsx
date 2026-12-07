@@ -212,7 +212,12 @@ function ParticipantGridAvatar({
             background: isOnline ? 'var(--Utility-Colors-Positive-Green-400, #41DA86)' : '#9AA0A1',
           }}
         >
-          {isHost && <Crown size={11} strokeWidth={2.25} color="#000000" aria-hidden />}
+          {isHost ? (
+            <Crown size={11} strokeWidth={2.25} color="#000000" aria-hidden />
+          ) : (
+            // A ready player's circle holds a black check mark (the ring around the portrait says it too).
+            isReady && isOnline && <Check size={12} strokeWidth={3.25} color="#000000" aria-hidden />
+          )}
         </div>
       )}
     </div>

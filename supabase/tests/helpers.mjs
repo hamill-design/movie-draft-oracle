@@ -392,6 +392,10 @@ async function loadPublicPlay(db) {
   if (existsSync(new URL('20261124140000_kick_player.sql', MIGRATIONS))) {
     await db.exec(readMigration('20261124140000_kick_player.sql'));
   }
+  // Ready up: on a live draft only the players who press Ready are kept.
+  if (existsSync(new URL('20261124150000_ready_up.sql', MIGRATIONS))) {
+    await db.exec(readMigration('20261124150000_ready_up.sql'));
+  }
   // Leave a started draft, and a draft that never stalls on a bot.
   if (existsSync(new URL('20261130100000_abandon_draft.sql', MIGRATIONS))) {
     await db.exec(readMigration('20261130100000_abandon_draft.sql'));
