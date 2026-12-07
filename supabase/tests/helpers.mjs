@@ -396,6 +396,10 @@ async function loadPublicPlay(db) {
   if (existsSync(new URL('20261130100000_abandon_draft.sql', MIGRATIONS))) {
     await db.exec(readMigration('20261130100000_abandon_draft.sql'));
   }
+  // Players who have left a lobby are removed until the draft starts.
+  if (existsSync(new URL('20261207100000_remove_absent_players.sql', MIGRATIONS))) {
+    await db.exec(readMigration('20261207100000_remove_absent_players.sql'));
+  }
 }
 
 /** `$$`-quoted function (the live helpers use $$ rather than $function$). */
