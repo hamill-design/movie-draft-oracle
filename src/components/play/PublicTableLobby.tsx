@@ -92,6 +92,31 @@ export function PublicTableLobby({ draftId, onStarted, inviteCode }: PublicTable
     return () => clearInterval(id);
   }, []);
 
+  // While this page is showing, tell the server so. A seat is let go once its player has been away for a while
+  // (5 minutes on a live table), and a page that comes back from another tab does not always register itself,
+  // so someone looking at the lobby could otherwise look "away". Nothing is sent from a hidden tab, so a player
+  // who walks off still ages out. If the database doesn't have the function yet, stop asking.
+  const checkinOffRef = useRef(false);
+  const seatedAndForming = !!info?.i_joined && info?.status === 'forming';
+  useEffect(() => {
+    if (!seatedAndForming) return;
+    const checkin = () => {
+      if (document.visibilityState !== 'visible' || checkinOffRef.current) return;
+      publicPlayApi.lobbyCheckin(draftId).catch((err: unknown) => {
+        if (err instanceof Error && /could not find the function|schema cache/i.test(err.message)) {
+          checkinOffRef.current = true;
+        }
+      });
+    };
+    checkin();
+    const id = setInterval(checkin, 20_000);
+    document.addEventListener('visibilitychange', checkin);
+    return () => {
+      clearInterval(id);
+      document.removeEventListener('visibilitychange', checkin);
+    };
+  }, [seatedAndForming, draftId]);
+
   // Hand the screen over to the draft board once it has started.
   useEffect(() => {
     if (info?.status === 'active' && !startedFiredRef.current) {

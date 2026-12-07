@@ -36,7 +36,8 @@ export function isPresenceHeartbeatUpdate(
   if (oldRow.last_seen_at === newRow.last_seen_at) return false;
 
   for (const key of Object.keys(oldRow)) {
-    if (key === 'last_seen_at' || key === 'id') continue;
+    // away_since is stamped by the same update that clears last_seen_at (see 20261207100000_remove_absent_players.sql).
+    if (key === 'last_seen_at' || key === 'away_since' || key === 'id') continue;
     if (key in newRow && oldRow[key] !== newRow[key]) return false;
   }
 
