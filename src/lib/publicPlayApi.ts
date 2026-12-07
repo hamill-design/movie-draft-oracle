@@ -315,6 +315,8 @@ export const publicPlayApi = {
   /** The host's Start. Empty seats are always filled with bots (the old flag is still sent for older databases). */
   startTable: (draftId: string) => rpc<StartResult>('start_public_table', { p_draft_id: draftId, p_fill_bots: true }),
   confirmReady: (draftId: string) => rpc<{ all_ready: boolean }>('confirm_ready', { p_draft_id: draftId }),
+  /** A player says they're ready (or not) in a live lobby. When the host starts, only ready players are kept. */
+  setReady: (draftId: string, ready: boolean) => rpc<{ ready: boolean }>('set_my_ready', { p_draft_id: draftId, p_ready: ready }),
   /**
    * The host changes the draft until it starts. Leave a setting out to keep it. Seats are 2 to 6 (never fewer than
    * the people already at the table), the clock is seconds per pick, categories come from the standard list.

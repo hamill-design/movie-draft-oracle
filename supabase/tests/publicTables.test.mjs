@@ -543,7 +543,7 @@ describe('public tables (Open Tables)', () => {
     });
   });
 
-  describe('the live ready check (clock of 2 minutes or less)', () => {
+  describe('ready up on a live table (clock of 2 minutes or less)', () => {
     async function liveTable(extraJoiners = 2, opts = {}) {
       const host = await mk('Live Host');
       const id = await createTable(host, { clock: 60, categories: ['Comedy'], size: 4, ...opts });
@@ -556,112 +556,120 @@ describe('public tables (Open Tables)', () => {
       return { host, id, joiners };
     }
 
-    test('pressing Start begins a 15-second check instead of starting', async () => {
-      const { host, id } = await liveTable(2);
+    test('everyone is ready: Start begins at once and nobody is left out', async () => {
+      const { host, id, joiners } = await liveTable(2);
+      for (const j of joiners) assert.equal((await call(j, 'set_my_ready', id, true)).ready, true);
       const res = await call(host, 'start_public_table', id, false);
-      assert.equal(res.status, 'ready_check');
-      const secs = (new Date(res.expires_at) - Date.now()) / 1000;
-      assert.ok(secs > 10 && secs <= 15.5, `~15s, got ${secs}`);
-      assert.equal(await status(id, host), 'forming');
-      const ps = await people(id);
-      assert.equal(ps.find((p) => p.is_host).ready_at !== null, true, 'the host is already ready');
-      assert.equal(ps.filter((p) => !p.is_host && p.ready_at === null).length, 2);
-      const { joiners } = { joiners: ps.filter((p) => !p.is_host) };
-      assert.equal(joiners.length, 2);
-    });
-
-    test('the players are told to confirm', async () => {
-      const { host, id, joiners } = await liveTable(2);
-      await call(host, 'start_public_table', id, false);
-      for (const j of joiners) assert.equal((await notes(j.id, 'match_found')).length, 1);
-      assert.equal((await notes(host.id, 'match_found')).length, 0);
-    });
-
-    test('nobody new can sit down during a ready check', async () => {
-      const { host, id } = await liveTable(1);
-      await call(host, 'start_public_table', id, false);
-      await assert.rejects(join(await mk('Sneaky Late'), id), /about to start/);
-    });
-
-    test('when everybody confirms, the draft starts at once', async () => {
-      const { host, id, joiners } = await liveTable(2);
-      await call(host, 'start_public_table', id, false);
-      const first = await call(joiners[0], 'confirm_ready', id);
-      assert.equal(first.all_ready, false);
-      const last = await call(joiners[1], 'confirm_ready', id);
-      assert.equal(last.all_ready, true);
-      assert.equal(last.result.status, 'started');
-      assert.equal(last.result.humans, 3);
+      assert.equal(res.status, 'started');
+      assert.equal(res.humans, 3);
+      assert.deepEqual(res.removed, []);
       assert.equal(await status(id, host), 'active');
     });
 
-    test('when the LAST PLAYER (not the host) triggers the start, they are still themselves afterwards', async () => {
-      // The start borrows the host's identity internally; it must hand it back. Only visible
-      // inside one transaction, which is how a real request runs.
-      const { host, id, joiners } = await liveTable(1);
-      await call(host, 'start_public_table', id, false);
-      await actAs(db, joiners[0]);
-      const who = await db.transaction(async (tx) => {
-        await tx.query(`SELECT public.confirm_ready($1)`, [id]);
-        return (await tx.query(`SELECT auth.uid() AS u`)).rows[0].u;
-      });
-      assert.equal(who, joiners[0].id);
-      assert.equal(await status(id, host), 'active');
-    });
-
-    test('if someone never confirms, the sweep starts without them and tells them', async () => {
+    test('players who are not ready are left out and told; the ready ones stay and a bot takes the empty seat', async () => {
       const { host, id, joiners } = await liveTable(2);
-      await call(host, 'start_public_table', id, false);
-      await call(joiners[0], 'confirm_ready', id);
-      await backdate(id, `ready_check_expires_at = now() - interval '1 second'`);
-
-      const out = await sweep();
-      assert.equal(out.started, 1);
-      const ps = await people(id);
-      assert.equal(ps.filter((p) => !p.is_ai).length, 2, 'the absent player was removed');
-      assert.equal(ps.length, 4, 'and the table is still full: bots took the empty seats');
-      assert.ok(!ps.some((p) => p.user_id === joiners[1].id));
-      assert.equal((await notes(joiners[1].id, 'removed_from_table')).length, 1);
-      assert.equal(await status(id, host), 'active');
-    });
-
-    test('the host can also finish an expired check by pressing Start again', async () => {
-      const { host, id, joiners } = await liveTable(2);
-      await call(host, 'start_public_table', id, false);
-      await call(joiners[0], 'confirm_ready', id);
-      await backdate(id, `ready_check_expires_at = now() - interval '1 second'`);
+      await call(joiners[0], 'set_my_ready', id, true);
       const res = await call(host, 'start_public_table', id, false);
       assert.equal(res.status, 'started');
       assert.equal(res.humans, 2);
+      const ps = await people(id);
+      assert.equal(ps.filter((p) => !p.is_ai).length, 2);
+      assert.equal(ps.length, 4, 'bots fill every empty seat');
+      assert.ok(ps.some((p) => p.user_id === joiners[0].id), 'the ready player stays');
+      assert.ok(!ps.some((p) => p.user_id === joiners[1].id), 'the one who did not ready up is gone');
+      const told = await notes(joiners[1].id, 'removed_from_table');
+      assert.equal(told.length, 1);
+      assert.equal(told[0].title, "You weren't ready");
+      assert.equal((await notes(joiners[0].id, 'removed_from_table')).length, 0);
     });
 
-    test('pressing Start while a check is still running just reports it', async () => {
-      const { host, id } = await liveTable(1);
-      await call(host, 'start_public_table', id, false);
-      const again = await call(host, 'start_public_table', id, false);
-      assert.equal(again.status, 'ready_check');
-    });
-
-    test('the "fill with bots" choice made at Start is remembered through the check', async () => {
-      const { host, id, joiners } = await liveTable(1);
-      await call(host, 'start_public_table', id, true);
-      const res = await call(joiners[0], 'confirm_ready', id);
-      assert.equal(res.result.bots_added, 2);
+    test('nobody else is ready: the host plays against bots, and the game is unrated', async () => {
+      const { host, id } = await liveTable(2);
+      const res = await call(host, 'start_public_table', id, false);
+      assert.equal(res.status, 'started');
+      assert.equal(res.humans, 1);
+      assert.equal(res.rated, false);
       assert.equal((await people(id)).length, 4);
     });
 
-    test('a live table with only the host starts without a check', async () => {
+    test('the host counts as ready without pressing anything', async () => {
+      const { host, id, joiners } = await liveTable(1);
+      await call(joiners[0], 'set_my_ready', id, true);
+      const res = await call(host, 'start_public_table', id, false);
+      assert.equal(res.humans, 2);
+      assert.ok((await people(id)).some((p) => p.user_id === host.id));
+    });
+
+    test('a ready player can take it back, and is then left out', async () => {
+      const { host, id, joiners } = await liveTable(1);
+      await call(joiners[0], 'set_my_ready', id, true);
+      assert.equal((await people(id)).find((p) => p.user_id === joiners[0].id).ready_at !== null, true);
+      assert.equal((await call(joiners[0], 'set_my_ready', id, false)).ready, false);
+      assert.equal((await people(id)).find((p) => p.user_id === joiners[0].id).ready_at, null);
+      const res = await call(host, 'start_public_table', id, false);
+      assert.equal(res.humans, 1);
+    });
+
+    test('pressing Ready twice keeps the time of the first press', async () => {
+      const { id, joiners } = await liveTable(1);
+      await call(joiners[0], 'set_my_ready', id, true);
+      const first = (await people(id)).find((p) => p.user_id === joiners[0].id).ready_at;
+      await call(joiners[0], 'set_my_ready', id, true);
+      const second = (await people(id)).find((p) => p.user_id === joiners[0].id).ready_at;
+      assert.equal(new Date(first).getTime(), new Date(second).getTime());
+    });
+
+    test('no 15-second check is begun any more', async () => {
+      const { host, id, joiners } = await liveTable(2);
+      await call(joiners[0], 'set_my_ready', id, true);
+      const res = await call(host, 'start_public_table', id, false);
+      assert.notEqual(res.status, 'ready_check');
+      assert.equal((await draftRow(id)).ready_check_expires_at, null);
+      for (const j of joiners) assert.equal((await notes(j.id, 'match_found')).length, 0);
+    });
+
+    test('a slow table never asks anyone to ready up: nobody is left out', async () => {
+      const { host, id } = await liveTable(2, { clock: 3600 });
+      const res = await call(host, 'start_public_table', id, false);
+      assert.equal(res.status, 'started');
+      assert.equal(res.humans, 3);
+      assert.deepEqual(res.removed, []);
+    });
+
+    test('a live table with only the host starts at once', async () => {
       const { host, id } = await liveTable(0);
       const res = await call(host, 'start_public_table', id, false);
       assert.equal(res.status, 'started');
       assert.equal(res.humans, 1);
     });
 
-    test('confirming when there is no check, or when you are not at the table, is refused', async () => {
+    test('the signed-in person is unchanged after the host starts (the start borrows the host\'s identity only inside)', async () => {
       const { host, id, joiners } = await liveTable(1);
-      await assert.rejects(call(joiners[0], 'confirm_ready', id), /no ready check/);
+      await call(joiners[0], 'set_my_ready', id, true);
+      await actAs(db, host);
+      const who = await db.transaction(async (tx) => {
+        await tx.query(`SELECT public.start_public_table($1, false)`, [id]);
+        return (await tx.query(`SELECT auth.uid() AS u`)).rows[0].u;
+      });
+      assert.equal(who, host.id);
+      assert.equal(await status(id, host), 'active');
+    });
+
+    test('Ready only works at the table, only before the start, and only when signed in', async () => {
+      const { host, id, joiners } = await liveTable(1);
+      await assert.rejects(call(await mk('Outsider Olga'), 'set_my_ready', id, true), /not at this table/);
+      await actAs(db, null);
+      await assert.rejects(db.query(`SELECT public.set_my_ready($1, true)`, [id]), /Sign in/);
+      await call(joiners[0], 'set_my_ready', id, true);
       await call(host, 'start_public_table', id, false);
-      await assert.rejects(call(await mk('Outsider Olga'), 'confirm_ready', id), /not at this table/);
+      await assert.rejects(call(joiners[0], 'set_my_ready', id, false), /already started/);
+    });
+
+    test('nobody new can sit down once the draft has started', async () => {
+      const { host, id, joiners } = await liveTable(1);
+      await call(joiners[0], 'set_my_ready', id, true);
+      await call(host, 'start_public_table', id, false);
+      await assert.rejects(join(await mk('Sneaky Late'), id), /already started/);
     });
   });
 
@@ -917,16 +925,16 @@ describe('public tables (Open Tables)', () => {
 
   // ── the whole journey ────────────────────────────────────
   describe('end to end', () => {
-    test('create, join, ready check, start, play it out with the referee, finish', async () => {
+    test('create, join, ready up, start, play it out with the referee, finish', async () => {
       const host = await mk('Journey Host');
       const id = await createTable(host, { clock: 30, categories: ['Comedy'], size: 2 });
       const guest = await mk('Journey Guest');
       await join(guest, id);
+      await call(guest, 'set_my_ready', id, true);
 
       const started = await call(host, 'start_public_table', id, false);
-      assert.equal(started.status, 'ready_check');
-      const done = await call(guest, 'confirm_ready', id);
-      assert.equal(done.result.status, 'started');
+      assert.equal(started.status, 'started');
+      assert.equal(started.humans, 2);
 
       // Both players walk away. The referee makes both picks.
       const d = { draftId: id };

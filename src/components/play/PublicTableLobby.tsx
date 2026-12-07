@@ -56,6 +56,10 @@ export function PublicTableLobby({ draftId, onStarted, inviteCode }: PublicTable
   const [scheduleOpen, setScheduleOpen] = useState(false);
   const [scheduleValue, setScheduleValue] = useState('');
   const [cancelOpen, setCancelOpen] = useState(false);
+  const [startConfirmOpen, setStartConfirmOpen] = useState(false);
+  // True once someone who was seated here no longer is (the host removed them, or the draft started without them).
+  const [removed, setRemoved] = useState(false);
+  const wasSeatedRef = useRef(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [inviteOpen, setInviteOpen] = useState(false);
   const [codeCopied, setCodeCopied] = useState(false);
@@ -117,13 +121,24 @@ export function PublicTableLobby({ draftId, onStarted, inviteCode }: PublicTable
     };
   }, [seatedAndForming, draftId]);
 
-  // Hand the screen over to the draft board once it has started.
+  // Hand the screen over to the draft board once it has started (only for someone who is in it).
   useEffect(() => {
-    if (info?.status === 'active' && !startedFiredRef.current) {
+    if (info?.status === 'active' && info.i_joined && !startedFiredRef.current) {
       startedFiredRef.current = true;
       onStarted();
     }
-  }, [info?.status, onStarted]);
+  }, [info?.status, info?.i_joined, onStarted]);
+
+  // Notice when a player who was seated here has been removed (kicked, or left out because they weren't ready).
+  useEffect(() => {
+    if (!info) return;
+    if (info.i_joined) {
+      wasSeatedRef.current = true;
+      setRemoved(false);
+    } else if (wasSeatedRef.current) {
+      setRemoved(true);
+    }
+  }, [info]);
 
   // Tell someone who has just been handed the host role.
   useEffect(() => {
@@ -192,9 +207,29 @@ export function PublicTableLobby({ draftId, onStarted, inviteCode }: PublicTable
     );
   }
 
+  // Someone who was seated here and no longer is: the host removed them, they were away for a while, or the draft
+  // started without them.
+  if (removed && !info.i_joined) {
+    return (
+      <div className={cn(card, 'flex flex-col items-center gap-3 text-center')}>
+        <h2 className="m-0 font-brockmann text-xl font-medium text-white">You're no longer in this lobby</h2>
+        <p className={muted}>You were away for a while, the host removed you, or the draft started without you because you weren't ready.</p>
+        <Button onClick={() => navigate('/play')} className="bg-[#680AFF] hover:bg-[#794DFF] text-white">Find another game</Button>
+      </div>
+    );
+  }
+
   const canSchedule = !info.is_quick;
   const showStart = info.i_am_host && !inCheck;
   const canEdit = info.i_am_host && !inCheck;
+
+  // Ready up: on a live draft only the players who press Ready are kept when the host starts. Slow drafts never ask.
+  const needsReady = info.speed === 'live' && info.status === 'forming' && !inCheck;
+  const imSeated = info.i_joined && !!me;
+  const others = humans.filter((p) => !p.is_me);
+  const othersReady = others.filter((p) => p.ready).length;
+  const notReady = needsReady ? others.filter((p) => !p.ready) : [];
+  const startNow = () => void run('start', () => publicPlayApi.startTable(draftId), "Couldn't start the draft");
 
   // The headline and one-line explanation.
   let heading: string;
@@ -211,6 +246,16 @@ export function PublicTableLobby({ draftId, onStarted, inviteCode }: PublicTable
       : botCount === 1
         ? `${humans.length} players at the table. A bot takes the last seat when you start.`
         : `${humans.length} players at the table. Bots take the other ${botCount} seats when you start.`;
+    // On a live draft, say who is ready: the others are left out when the host starts.
+    if (needsReady && others.length > 0) sub += ` ${othersReady} of ${others.length} ready.`;
+  } else if (needsReady && imSeated) {
+    if (me?.ready) {
+      heading = "You're Ready";
+      sub = 'Waiting on the host to start the draft.';
+    } else {
+      heading = 'Ready Up';
+      sub = "Press Ready to play. Players who aren't ready when the host starts are left out.";
+    }
   } else {
     heading = 'Waiting on the Host';
     sub = "The host will begin the draft when ready. You'll be notified.";
@@ -279,7 +324,8 @@ export function PublicTableLobby({ draftId, onStarted, inviteCode }: PublicTable
       {showStart && (
         <LobbyButton
           disabled={busy === 'start'}
-          onClick={() => void run('start', () => publicPlayApi.startTable(draftId), "Couldn't start the draft")}
+          // If some players haven't readied up, ask first: they will be left out.
+          onClick={() => (notReady.length > 0 ? setStartConfirmOpen(true) : startNow())}
         >
           {busy === 'start' ? 'Starting...' : 'Start Draft'}
         </LobbyButton>
@@ -287,6 +333,33 @@ export function PublicTableLobby({ draftId, onStarted, inviteCode }: PublicTable
       {showStart && (
         <LobbyButton variant="ghost" onClick={() => setCancelOpen(true)}>
           Cancel
+        </LobbyButton>
+      )}
+      {!info.i_am_host && imSeated && needsReady && (
+        me?.ready ? (
+          <LobbyButton
+            variant="ghost"
+            disabled={busy === 'ready'}
+            onClick={() => void run('ready', () => publicPlayApi.setReady(draftId, false), "Couldn't update that")}
+          >
+            Not Ready
+          </LobbyButton>
+        ) : (
+          <LobbyButton
+            disabled={busy === 'ready'}
+            onClick={() => void run('ready', () => publicPlayApi.setReady(draftId, true), "Couldn't get you ready")}
+          >
+            Ready
+          </LobbyButton>
+        )
+      )}
+      {!info.i_am_host && imSeated && (
+        <LobbyButton
+          variant="ghost"
+          disabled={busy === 'leave'}
+          onClick={() => void run('leave', async () => { await publicPlayApi.leaveTable(draftId); navigate('/play'); }, "Couldn't leave")}
+        >
+          Leave Game
         </LobbyButton>
       )}
     </LobbyHero>
@@ -329,11 +402,12 @@ export function PublicTableLobby({ draftId, onStarted, inviteCode }: PublicTable
         onStartDraft={() => {}}
         details={{ rows: detailRows, footer: detailsFooter, categories: info.categories, onEdit: canEdit ? () => setSettingsOpen(true) : undefined }}
         ready={{
-          // Only during the 15-second check, to show who has answered.
-          enabled: inCheck,
+          // On a live draft: a green ring and "Ready" / "Not ready" under every player but the host.
+          // (A ready check that began before this change still shows who has answered.)
+          enabled: needsReady || inCheck,
           busy: busy === 'ready',
           onToggle: () => {},
-          showFor: (p) => !p.is_ai && p.status !== 'invited',
+          showFor: inCheck ? (p) => !p.is_ai && p.status !== 'invited' : undefined,
           inCheck,
         }}
         hero={hero}
@@ -474,6 +548,26 @@ export function PublicTableLobby({ draftId, onStarted, inviteCode }: PublicTable
       </Dialog>
 
       {/* Cancel confirmation */}
+      {/* Start without everyone ready: the host confirms first */}
+      <AlertDialog open={startConfirmOpen} onOpenChange={setStartConfirmOpen}>
+        <AlertDialogContent className="border-[#49474B] bg-[#0E0E0F] text-white sm:max-w-[420px]">
+          <AlertDialogHeader>
+            <AlertDialogTitle className="font-brockmann">
+              Start without {notReady.length} {notReady.length === 1 ? 'player' : 'players'}?
+            </AlertDialogTitle>
+            <AlertDialogDescription className="font-brockmann text-sm text-[#BDC3C2]">
+              {notReady.map((p) => p.name).join(', ')} {notReady.length === 1 ? "hasn't" : "haven't"} readied up and will be left out. {notReady.length === 1 ? 'Their seat goes to a bot.' : 'Their seats go to bots.'}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel className="border-[#49474B] bg-transparent font-brockmann text-white">Wait</AlertDialogCancel>
+            <AlertDialogAction onClick={startNow} className="bg-[#680AFF] font-brockmann text-white hover:bg-[#794DFF]">
+              Start Draft
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
       <AlertDialog open={cancelOpen} onOpenChange={setCancelOpen}>
         <AlertDialogContent className="border-[#49474B] bg-[#0E0E0F] text-white">
           <AlertDialogHeader>
