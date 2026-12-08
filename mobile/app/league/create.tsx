@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Alert, KeyboardAvoidingView, Platform, Pressable, ScrollView, View } from "react-native";
+import { Alert, KeyboardAvoidingView, Pressable, ScrollView, View } from "react-native";
 import { useRouter } from "expo-router";
 import { Mail, Tag, X } from "lucide-react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -86,7 +86,7 @@ export default function CreateLeague() {
   return (
     <View className="flex-1">
       <AppHeader backHref="/leagues" />
-      <KeyboardAvoidingView behavior={Platform.OS === "ios" ? "padding" : undefined} className="flex-1">
+      <KeyboardAvoidingView behavior="padding" className="flex-1">
         <ScrollView
           keyboardShouldPersistTaps="handled"
           contentContainerStyle={{ padding: 24, paddingBottom: insets.bottom + 48, gap: 24 }}

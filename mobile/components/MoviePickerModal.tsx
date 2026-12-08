@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { ActivityIndicator, FlatList, Modal, Pressable, Switch, TextInput, View } from "react-native";
+import { ActivityIndicator, FlatList, KeyboardAvoidingView, Modal, Pressable, Switch, TextInput, View } from "react-native";
 import { Check, X } from "lucide-react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { supabase } from "../lib/supabase";
@@ -136,7 +136,7 @@ export function MoviePickerModal({
 
   return (
     <Modal visible={visible} animationType="slide" onRequestClose={onClose}>
-      <View style={{ flex: 1, backgroundColor: "#0E0E0F", paddingTop: insets.top }}>
+      <KeyboardAvoidingView behavior="padding" style={{ flex: 1, backgroundColor: "#0E0E0F", paddingTop: insets.top }}>
         <View className="flex-row items-center justify-between px-5 pb-3 pt-3">
           <Pressable onPress={onClose} hitSlop={12} className="w-16 active:opacity-70">
             <Text className="text-base text-greyscale-blue-300">Cancel</Text>
@@ -260,7 +260,7 @@ export function MoviePickerModal({
             );
           }}
         />
-      </View>
+      </KeyboardAvoidingView>
     </Modal>
   );
 }

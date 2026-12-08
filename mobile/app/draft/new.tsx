@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { ActivityIndicator, Alert, KeyboardAvoidingView, Platform, Pressable, ScrollView, View } from "react-native";
+import { ActivityIndicator, Alert, KeyboardAvoidingView, Pressable, ScrollView, View } from "react-native";
 import { Image } from "expo-image";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { Calendar, Check, Film, Mail, Trophy, User, Users } from "lucide-react-native";
@@ -303,7 +303,7 @@ export default function NewDraft() {
   return (
     <View className="flex-1">
       <AppHeader backHref={leagueId ? `/league/${leagueId}` : "/leagues"} onBack={step === "setup" ? () => setStep("launcher") : undefined} />
-      <KeyboardAvoidingView behavior={Platform.OS === "ios" ? "padding" : undefined} className="flex-1">
+      <KeyboardAvoidingView behavior="padding" className="flex-1">
         <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{ padding: 16, paddingBottom: insets.bottom + 48, gap: 24 }}>
           {leagueBanner}
 

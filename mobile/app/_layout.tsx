@@ -16,6 +16,9 @@ const navTheme = {
   colors: { ...DarkTheme.colors, background: "transparent", card: "transparent" },
 };
 
+// Show an error screen (with a retry button) instead of closing the app if a screen throws.
+export { ErrorBoundary } from "expo-router";
+
 SplashScreen.preventAutoHideAsync().catch(() => {});
 
 export default function RootLayout() {

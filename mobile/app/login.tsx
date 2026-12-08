@@ -1,9 +1,9 @@
-import { useEffect, useState } from "react";
-import { Image, KeyboardAvoidingView, Linking, Platform, Pressable, ScrollView, View } from "react-native";
+import { useEffect, useRef, useState } from "react";
+import { Image, KeyboardAvoidingView, Linking, Pressable, ScrollView, TextInput, View } from "react-native";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import * as ImagePicker from "expo-image-picker";
 import Svg, { Path } from "react-native-svg";
-import { AlertCircle, Camera, Check } from "lucide-react-native";
+import { Camera, Check } from "lucide-react-native";
 import { useAuth } from "../contexts/AuthContext";
 import { savePendingAvatar, uploadPendingAvatar, validateAvatar } from "../lib/avatar";
 import { takePendingRoute } from "../lib/pendingRoute";
@@ -42,6 +42,8 @@ export default function Login() {
   const [googleBusy, setGoogleBusy] = useState(false);
   const [photoUri, setPhotoUri] = useState<string | null>(null);
   const [photoError, setPhotoError] = useState("");
+  const nameRef = useRef<TextInput>(null);
+  const passwordRef = useRef<TextInput>(null);
 
   // Once signed in (email or Google), go where the person was headed — e.g. an invite link — else the leagues list.
   useEffect(() => {
@@ -56,9 +58,13 @@ export default function Login() {
   };
 
   const submit = async () => {
-    setBusy(true);
     setError("");
     setInfo("");
+    if (!email.trim() || (mode !== "reset" && !password)) {
+      setError(mode === "reset" ? "Enter your email address." : "Enter your email and password.");
+      return;
+    }
+    setBusy(true);
 
     if (mode === "reset") {
       const { error: e } = await resetPassword(email.trim());
@@ -131,10 +137,10 @@ export default function Login() {
   return (
     <View className="flex-1">
       <AppHeader showBack={false} />
-      <KeyboardAvoidingView behavior={Platform.OS === "ios" ? "padding" : undefined} className="flex-1">
+      <KeyboardAvoidingView behavior="padding" className="flex-1">
         <ScrollView
           keyboardShouldPersistTaps="handled"
-          contentContainerStyle={{ flexGrow: 1, justifyContent: "center", padding: 16 }}
+          contentContainerStyle={{ flexGrow: 1, justifyContent: "flex-start", padding: 16, paddingTop: 24, paddingBottom: 48 }}
         >
           <GlowCard style={{ width: "100%", maxWidth: 448, alignSelf: "center", borderRadius: 4 }}>
             <Text className="pt-1.5 text-center font-brockmann-medium text-xl leading-7">{title}</Text>
@@ -186,12 +192,7 @@ export default function Login() {
                   </>
                 )}
 
-                {!!error && (
-                  <View className="flex-row items-start gap-2 rounded border border-[#EF4444] bg-[#FEE2E2] p-3">
-                    <AlertCircle size={16} color="#DC2626" />
-                    <Text className="flex-1 font-brockmann-medium text-sm text-[#DC2626]">{error}</Text>
-                  </View>
-                )}
+                {!!error && <ErrorBanner>{error}</ErrorBanner>}
                 {!!info && (
                   <View className="rounded border border-teal-200 bg-teal-900 p-3">
                     <Text className="font-brockmann-medium text-sm text-teal-200">{info}</Text>
@@ -207,9 +208,26 @@ export default function Login() {
                     keyboardType="email-address"
                     autoCapitalize="none"
                     autoCorrect={false}
+                    autoComplete="email"
+                    textContentType="emailAddress"
+                    returnKeyType={mode === "reset" ? "send" : "next"}
+                    blurOnSubmit={mode === "reset"}
+                    onSubmitEditing={() => (mode === "reset" ? submit() : (mode === "signup" ? nameRef : passwordRef).current?.focus())}
                   />
                   {mode === "signup" && (
-                    <Field label="Name" value={name} onChangeText={setName} placeholder="Enter Your Name" autoCapitalize="words" />
+                    <Field
+                      label="Name"
+                      value={name}
+                      onChangeText={setName}
+                      placeholder="Enter Your Name"
+                      autoCapitalize="words"
+                      autoComplete="name"
+                      textContentType="name"
+                      inputRef={nameRef}
+                      returnKeyType="next"
+                      blurOnSubmit={false}
+                      onSubmitEditing={() => passwordRef.current?.focus()}
+                    />
                   )}
                   {mode !== "reset" && (
                     <Field
@@ -219,6 +237,11 @@ export default function Login() {
                       placeholder="Enter Password"
                       secureTextEntry
                       autoCapitalize="none"
+                      autoComplete={mode === "signin" ? "current-password" : "new-password"}
+                      textContentType={mode === "signin" ? "password" : "newPassword"}
+                      inputRef={passwordRef}
+                      returnKeyType="go"
+                      onSubmitEditing={submit}
                     />
                   )}
                 </View>
@@ -272,7 +295,7 @@ export default function Login() {
                           : "Send Reset Email"
                   }
                   variant="brand"
-                  disabled={busy || !email.trim() || (mode !== "reset" && !password)}
+                  disabled={busy}
                   onPress={submit}
                 />
 

@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useState, type ReactNode, type Ref } from "react";
 import {
   ActivityIndicator,
   Pressable,
@@ -11,6 +11,7 @@ import {
   type ViewStyle,
 } from "react-native";
 import { useRouter } from "expo-router";
+import { AlertCircle, Eye, EyeOff } from "lucide-react-native";
 import { LinearGradient } from "expo-linear-gradient";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { cardGlow, colors } from "../lib/theme";
@@ -21,9 +22,15 @@ import { ArrowLeftIcon } from "./icons";
 // Brockmann is the website's UI font. React Native can't inherit a default font, so
 // every Text gets it unless a font-* class is given. Weights are separate families:
 // font-brockmann (400), font-brockmann-medium (500), -semibold (600), -bold (700), font-chaney.
+// text-* classes that set size/alignment/wrapping rather than colour.
+const NON_COLOR_TEXT = /^text-(xs|sm|base|lg|[2-9]?xl|\[\d+(\.\d+)?(px|rem)?\]|left|right|center|justify|start|end|ellipsis|clip|wrap|nowrap|balance|pretty)$/;
+
 export function Text({ className = "", ...props }: TextProps & { className?: string }) {
   const hasFont = /\bfont-(brockmann|chaney)/.test(className);
-  return <RNText {...props} className={`text-greyscale-blue-100 ${hasFont ? "" : "font-brockmann"} ${className}`} />;
+  // Default to the website's light text colour only when the caller didn't pick a colour —
+  // otherwise the default and the requested colour fight and the default can win.
+  const hasColor = className.split(/\s+/).some((t) => t.startsWith("text-") && !NON_COLOR_TEXT.test(t));
+  return <RNText {...props} className={`${hasColor ? "" : "text-greyscale-blue-100"} ${hasFont ? "" : "font-brockmann"} ${className}`} />;
 }
 
 // ───────────────────────────── Header ─────────────────────────────
@@ -226,31 +233,63 @@ export function Field({
   label,
   strokeColor = "#666469",
   inputStyle,
+  inputRef,
   ...props
-}: TextInputProps & { label?: string; strokeColor?: string; inputStyle?: StyleProp<ViewStyle> }) {
+}: TextInputProps & { label?: string; strokeColor?: string; inputStyle?: StyleProp<ViewStyle>; inputRef?: Ref<TextInput> }) {
+  // Password fields get a show/hide eye button.
+  const isPassword = !!props.secureTextEntry;
+  const [hidden, setHidden] = useState(true);
   return (
     <View className="gap-[9px]">
       {!!label && <Text className="font-brockmann-medium text-sm leading-5">{label}</Text>}
       <View
+        className="flex-row items-center"
         style={[
-          { backgroundColor: colors.uiPrimary, borderRadius: 2, borderWidth: 1, borderColor: strokeColor, paddingHorizontal: 16, paddingVertical: 12 },
+          { backgroundColor: colors.uiPrimary, borderRadius: 2, borderWidth: 1, borderColor: strokeColor, paddingHorizontal: 16, paddingVertical: 12, gap: 8 },
           inputStyle,
         ]}
       >
         <TextInput
+          ref={inputRef}
           placeholderTextColor={colors.textGrey}
           {...props}
-          style={[{ fontFamily: "Brockmann-Medium", fontSize: 14, lineHeight: 20, color: colors.textPrimary, padding: 0 }, props.style]}
+          secureTextEntry={isPassword ? hidden : false}
+          style={[{ flex: 1, fontFamily: "Brockmann-Medium", fontSize: 14, lineHeight: 20, color: colors.textPrimary, padding: 0 }, props.style]}
         />
+        {isPassword && (
+          <Pressable
+            onPress={() => setHidden((h) => !h)}
+            hitSlop={12}
+            accessibilityRole="button"
+            accessibilityLabel={hidden ? "Show password" : "Hide password"}
+          >
+            {hidden ? <Eye size={20} color={colors.textGrey} /> : <EyeOff size={20} color={colors.textGrey} />}
+          </Pressable>
+        )}
       </View>
     </View>
   );
 }
 
-export function ErrorBanner({ children }: { children: ReactNode }) {
+// Alert style from the design: error-red 900 fill (#3D0000), 1px error-red 200 border (#FFC0C0),
+// 4px radius, 16px padding, error-red 200 text — optional bold lead-in ("Title:") then 500-weight message.
+export const ALERT_RED = { bg: "#3D0000", border: "#FFC0C0", text: "#FFC0C0" };
+
+export function ErrorBanner({ children, title }: { children: ReactNode; title?: string }) {
   return (
-    <View className="rounded border border-[#EF4444] bg-[#FEE2E2] p-3">
-      <Text className="font-brockmann-medium text-sm text-[#DC2626]">{children}</Text>
+    <View
+      className="flex-row items-start"
+      style={{ gap: 8, padding: 16, borderRadius: 4, backgroundColor: ALERT_RED.bg, borderWidth: 1, borderColor: ALERT_RED.border }}
+    >
+      <AlertCircle size={18} color={ALERT_RED.text} style={{ marginTop: 1 }} />
+      <Text className="flex-1 font-brockmann-medium text-sm leading-5" style={{ color: ALERT_RED.text }}>
+        {!!title && (
+          <Text className="font-brockmann-bold text-sm leading-5" style={{ color: ALERT_RED.text }}>
+            {title}{" "}
+          </Text>
+        )}
+        {children}
+      </Text>
     </View>
   );
 }
