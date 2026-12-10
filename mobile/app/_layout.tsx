@@ -9,6 +9,8 @@ import { LinearGradient } from "expo-linear-gradient";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { AuthProvider } from "../contexts/AuthContext";
 import { gradient } from "../lib/theme";
+import { AppShell } from "../components/AppShell";
+import { AlertHost } from "../components/AlertHost";
 
 // Navigation paints a solid card behind every screen; make it transparent so the gradient shows through.
 const navTheme = {
@@ -51,7 +53,10 @@ export default function RootLayout() {
             style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0 }}
           />
           <ThemeProvider value={navTheme}>
-            <Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: "transparent" } }} />
+            <AppShell>
+              <Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: "transparent" } }} />
+            </AppShell>
+            <AlertHost />
           </ThemeProvider>
         </View>
       </AuthProvider>

@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import { supabase } from '../lib/supabase';
+import { uniqueChannel } from '../lib/realtime';
 import { useAuth } from '../contexts/AuthContext';
 import { type Quarter, getQuarter, currentQuarter, quarterId, compareQuartersDesc } from '../lib/seasons';
 
@@ -247,7 +248,7 @@ export const useLeagueMembers = (leagueId: string | undefined) => {
     fetchMembers();
 
     channelRef.current = supabase
-      .channel(`league_members:${leagueId}`)
+      .channel(uniqueChannel(`league_members:${leagueId}`))
       .on('postgres_changes', {
         event: '*',
         schema: 'public',
@@ -388,7 +389,7 @@ export const useLeagueDrafts = (leagueId: string | undefined) => {
     // filtered UPDATE events would be silently dropped. We re-fetch on any change
     // to the table and filter by league_id in the query instead.
     channelRef.current = supabase
-      .channel(`league_drafts:${leagueId}`)
+      .channel(uniqueChannel(`league_drafts:${leagueId}`))
       .on('postgres_changes', {
         event: '*',
         schema: 'public',
@@ -405,7 +406,7 @@ export const useLeagueDrafts = (leagueId: string | undefined) => {
     // drafts is the one that changed (avoid refetching for unrelated drafts
     // elsewhere in the app — e.g. every pick made in someone else's game).
     linkedDraftsChannelRef.current = supabase
-      .channel(`league_drafts_linked:${leagueId}`)
+      .channel(uniqueChannel(`league_drafts_linked:${leagueId}`))
       .on('postgres_changes', {
         event: 'UPDATE',
         schema: 'public',
@@ -472,7 +473,7 @@ export const useLeagueMessages = (leagueId: string | undefined) => {
     fetchMessages();
 
     channelRef.current = supabase
-      .channel(`league_messages:${leagueId}`)
+      .channel(uniqueChannel(`league_messages:${leagueId}`))
       .on('postgres_changes', {
         event: 'INSERT',
         schema: 'public',

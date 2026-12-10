@@ -1,11 +1,12 @@
 import { useState } from "react";
-import { ActivityIndicator, Alert, Pressable, View } from "react-native";
+import { ActivityIndicator, Pressable, View } from "react-native";
 import * as Clipboard from "expo-clipboard";
 import QRCode from "react-native-qrcode-svg";
 import { Check, Copy } from "lucide-react-native";
 import { VOTING_DURATIONS, formatCountdown, useDraftVoting } from "../hooks/useDraftVoting";
 import { MONO, colors } from "../lib/theme";
 import { Button, GlowCard, Text } from "./ui";
+import { showAlert } from "../lib/alert";
 
 const SITE = "https://moviedrafter.com";
 
@@ -117,7 +118,7 @@ export function VotingPanel({ draftId, hideWhenIdle = false }: { draftId: string
     setBusy(true);
     const err = await fn();
     setBusy(false);
-    if (err) Alert.alert(failTitle, err);
+    if (err) showAlert(failTitle, err);
     return !err;
   };
 

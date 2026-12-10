@@ -3,6 +3,7 @@ import { format } from "date-fns";
 import { Calendar, Trash2, Trophy, User, Users } from "lucide-react-native";
 import type { LeagueDraftEntry } from "../../hooks/useLeagues";
 import { placementOrdinalLabel } from "../../lib/leagueDraftMetrics";
+import { bestPictureStill } from "../../lib/bestPictureStills";
 import { colors } from "../../lib/theme";
 import { DraftActorPortrait } from "../ActorPortrait";
 import { Image } from "expo-image";
@@ -69,6 +70,7 @@ export function LeagueDraftCard({
     theme === "people" || (!hasLinkedDraft && (scheduleType === "filmography" || scheduleType === "people"));
   const showYearPlaceholder = theme === "year" || (!hasLinkedDraft && scheduleType === "year");
   const actorName = cleanActor(entry.draft?.option ?? entry.theme ?? "");
+  const yearStill = showYearPlaceholder ? bestPictureStill(entry.draft?.option ?? entry.theme) : null;
   const title = headline ?? themeTitle(entry, specInfo);
 
   // Placement only means something once the draft is finished.
@@ -93,6 +95,8 @@ export function LeagueDraftCard({
     );
   } else if (showActorPortrait) {
     portrait = <DraftActorPortrait actorName={actorName} px={56} square />;
+  } else if (yearStill) {
+    portrait = portraitBox(<Image source={{ uri: yearStill }} style={{ width: 56, height: 56 }} contentFit="cover" />);
   } else {
     portrait = portraitBox(
       showYearPlaceholder ? <Calendar size={24} color={colors.textGrey} /> : <User size={24} color={colors.textGrey} />,

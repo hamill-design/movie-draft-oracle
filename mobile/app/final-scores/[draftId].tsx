@@ -1,3 +1,4 @@
+import { useNavSpace } from "../../lib/navSpace";
 import { useEffect, useMemo, useState } from "react";
 import { ActivityIndicator, Pressable, ScrollView, Share, View } from "react-native";
 import { useLocalSearchParams, useRouter } from "expo-router";
@@ -11,7 +12,7 @@ import { ShareIcon } from "../../components/icons";
 import { DraftBoardTable } from "../../components/DraftBoard";
 import { FinalScoresPickOrder } from "../../components/final/FinalScoresPickOrder";
 import { MovieScoreCard } from "../../components/final/MovieScoreCard";
-import { AppHeader, Button, GlowCard, PageHero, PillTabs, RankBadge, SectionTitle, Text } from "../../components/ui";
+import { Button, GlowCard, PageHero, PillTabs, RankBadge, SectionTitle, Text } from "../../components/ui";
 
 type DetailTab = "roster" | "board" | "picks";
 const TABS = [
@@ -76,6 +77,7 @@ function LeaderRow({
 }
 
 export default function FinalScores() {
+  const navSpace = useNavSpace();
   const { draftId } = useLocalSearchParams<{ draftId: string }>();
   const router = useRouter();
   const insets = useSafeAreaInsets();
@@ -99,7 +101,6 @@ export default function FinalScores() {
   if (loading) {
     return (
       <View className="flex-1">
-        <AppHeader backHref="/leagues" />
         <View className="flex-1 items-center justify-center">
           <ActivityIndicator color={colors.accent} size="large" />
         </View>
@@ -109,7 +110,6 @@ export default function FinalScores() {
   if (error || !draft || !board) {
     return (
       <View className="flex-1">
-        <AppHeader backHref="/leagues" />
         <View className="flex-1 items-center justify-center p-4">
           <Text className="text-center text-base text-greyscale-blue-300">{error ?? "Draft not found."}</Text>
         </View>
@@ -128,8 +128,7 @@ export default function FinalScores() {
 
   return (
     <View className="flex-1">
-      <AppHeader backHref="/leagues" />
-      <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: insets.bottom + 48, gap: 24 }}>
+      <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 48 + navSpace, gap: 24 }}>
         <PageHero label="FINAL SCORES" title={heroTitle} suffix="DRAFT" size={heroSize} />
 
         <Button

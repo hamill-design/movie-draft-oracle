@@ -8,7 +8,7 @@ import { categoryLabel } from "../lib/draftBoard";
 import { colors } from "../lib/theme";
 import { useMovieSearch, type PickerMovie } from "../hooks/useMovieSearch";
 import { SearchIcon } from "./icons";
-import { Text } from "./ui";
+import { Text, singleLineInputStyle } from "./ui";
 
 const MAX_RESULTS = 50;
 const cleanActor = (s: string) => (s.includes("|") ? s.split("|")[0] : s);
@@ -159,7 +159,7 @@ export function MoviePickerModal({
               autoCorrect={false}
               placeholder={placeholder(theme, option)}
               placeholderTextColor={colors.textGrey}
-              style={{ flex: 1, fontFamily: "Brockmann-Medium", fontSize: 14, lineHeight: 20, color: colors.textPrimary, padding: 0 }}
+              style={singleLineInputStyle({ flex: 1, fontFamily: "Brockmann-Medium", fontSize: 14, lineHeight: 20, color: colors.textPrimary, padding: 0 })}
             />
           </View>
         </View>

@@ -1,0 +1,29 @@
+# What `eas build` uploads: only the mobile app. Without this the whole project folder goes up
+# (website, SQL scripts, Claude worktrees). This file replaces .gitignore for builds.
+/*
+!/mobile
+
+# Same exclusions as mobile/.gitignore
+node_modules/
+.expo/
+dist/
+web-build/
+expo-env.d.ts
+.kotlin/
+*.orig.*
+*.jks
+*.p8
+*.p12
+*.key
+*.pem
+*.mobileprovision
+.metro-health-check*
+npm-debug.*
+yarn-debug.*
+yarn-error.*
+.DS_Store
+.env
+.env*.local
+*.tsbuildinfo
+/mobile/ios/
+/mobile/android/

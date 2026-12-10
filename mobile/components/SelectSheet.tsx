@@ -14,11 +14,17 @@ export function SelectSheet({
   options,
   onChange,
   title = "Select",
+  compact = false,
+  restingLabel,
 }: {
   value: string;
   options: SelectOption[];
   onChange: (value: string) => void;
   title?: string;
+  /** Smaller trigger that hugs its text (Profile's "Previous Seasons"). */
+  compact?: boolean;
+  /** Text shown on the trigger while the first option is selected, e.g. "Previous Seasons". */
+  restingLabel?: string;
 }) {
   const [open, setOpen] = useState(false);
   const insets = useSafeAreaInsets();
@@ -28,9 +34,19 @@ export function SelectSheet({
       <Pressable
         onPress={() => setOpen(true)}
         className="flex-row items-center justify-between active:opacity-80"
-        style={{ backgroundColor: colors.uiPrimary, borderWidth: 1, borderColor: colors.textGrey, borderRadius: 2, paddingHorizontal: 16, paddingVertical: 12 }}
+        style={{
+          backgroundColor: colors.uiPrimary,
+          borderWidth: 1,
+          borderColor: colors.textGrey,
+          borderRadius: 2,
+          paddingHorizontal: compact ? 18 : 16,
+          paddingVertical: compact ? 8 : 12,
+          gap: compact ? 16 : 0,
+        }}
       >
-        <Text className="text-sm text-greyscale-blue-300">{current?.label ?? "Select"}</Text>
+        <Text className={`${compact ? "font-brockmann-medium text-xs leading-5" : "text-sm"} text-greyscale-blue-300`}>
+          {restingLabel && value === options[0]?.value ? restingLabel : (current?.label ?? "Select")}
+        </Text>
         <ChevronDown size={16} color={colors.textGrey} />
       </Pressable>
       <Modal visible={open} transparent animationType="slide" onRequestClose={() => setOpen(false)}>

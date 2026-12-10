@@ -15,15 +15,17 @@ export function ActorPortrait({
   size = "md",
   px,
   square = false,
+  radius: radiusProp,
 }: {
   profilePath: string | null;
   name: string;
   size?: keyof typeof SIZES;
   px?: number;
   square?: boolean;
+  radius?: number;
 }) {
   const dim = px ?? SIZES[size];
-  const radius = square ? 4 : dim / 2;
+  const radius = radiusProp ?? (square ? 4 : dim / 2);
   if (profilePath) {
     return (
       <Image
@@ -49,7 +51,7 @@ export function ActorPortrait({
 const portraitCache = new Map<string, string | null>();
 
 // Looks the person up by name (TMDB search) and shows their portrait (web DraftActorPortrait).
-export function DraftActorPortrait({ actorName, size = "md", px, square }: { actorName: string; size?: keyof typeof SIZES; px?: number; square?: boolean }) {
+export function DraftActorPortrait({ actorName, size = "md", px, square, radius }: { actorName: string; size?: keyof typeof SIZES; px?: number; square?: boolean; radius?: number }) {
   const clean = actorName.includes("|") ? actorName.split("|")[0] : actorName;
   const [path, setPath] = useState<string | null | undefined>(portraitCache.get(clean.toLowerCase()));
 
@@ -72,5 +74,5 @@ export function DraftActorPortrait({ actorName, size = "md", px, square }: { act
     };
   }, [clean]);
 
-  return <ActorPortrait profilePath={path ?? null} name={clean} size={size} px={px} square={square} />;
+  return <ActorPortrait profilePath={path ?? null} name={clean} size={size} px={px} square={square} radius={radius} />;
 }

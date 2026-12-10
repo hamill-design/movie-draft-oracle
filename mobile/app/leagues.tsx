@@ -1,5 +1,6 @@
+import { useNavSpace } from "../lib/navSpace";
 import { useCallback, useState } from "react";
-import { Alert, Pressable, RefreshControl, ScrollView, View } from "react-native";
+import { Pressable, RefreshControl, ScrollView, View } from "react-native";
 import { useFocusEffect, useRouter } from "expo-router";
 import { ChevronRight, Plus } from "lucide-react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -7,11 +8,13 @@ import { useAuth } from "../contexts/AuthContext";
 import { useLeagueActions, usePendingLeagueInvites, useUserLeagues } from "../hooks/useLeagues";
 import { colors } from "../lib/theme";
 import { LeagueTrophy } from "../components/brand";
-import { AppHeader, Button, GlowCard, Text } from "../components/ui";
+import { Button, GlowCard, Text } from "../components/ui";
+import { showAlert } from "../lib/alert";
 
 // Layout follows the website's Profile page: a "League Invites" card (only when there are
 // invites) and a "My Leagues" card. Join / Start a draft / Sign out are phone-only extras.
 export default function Leagues() {
+  const navSpace = useNavSpace();
   const { signOut } = useAuth();
   const router = useRouter();
   const insets = useSafeAreaInsets();
@@ -40,7 +43,7 @@ export default function Leagues() {
     const leagueId = await acceptInvite(inviteId);
     setBusyInvite(null);
     if (leagueId) router.push(`/league/${leagueId}`);
-    else Alert.alert("Could not accept invite", "Something went wrong. Please try again.");
+    else showAlert("Could not accept invite", "Something went wrong. Please try again.");
   };
 
   const decline = async (inviteId: string) => {
@@ -48,22 +51,14 @@ export default function Leagues() {
     const ok = await declineInvite(inviteId);
     setBusyInvite(null);
     if (ok) await refetchInvites();
-    else Alert.alert("Could not decline invite", "Something went wrong. Please try again.");
+    else showAlert("Could not decline invite", "Something went wrong. Please try again.");
   };
 
   return (
     <View className="flex-1">
-      <AppHeader
-        showBack={false}
-        right={
-          <Pressable onPress={signOut} hitSlop={10} className="active:opacity-70">
-            <Text className="text-sm text-greyscale-blue-300">Sign out</Text>
-          </Pressable>
-        }
-      />
       <ScrollView
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={colors.brand} />}
-        contentContainerStyle={{ padding: 16, paddingBottom: insets.bottom + 32, gap: 24 }}
+        contentContainerStyle={{ padding: 16, paddingBottom: 32 + navSpace, gap: 24 }}
       >
         {/* Hero */}
         <View className="items-center gap-3 pt-2">

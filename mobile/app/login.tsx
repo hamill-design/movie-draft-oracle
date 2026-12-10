@@ -1,96 +1,168 @@
-import { useEffect, useRef, useState } from "react";
-import { Image, KeyboardAvoidingView, Linking, Pressable, ScrollView, TextInput, View } from "react-native";
-import { useLocalSearchParams, useRouter } from "expo-router";
-import * as ImagePicker from "expo-image-picker";
-import Svg, { Path } from "react-native-svg";
-import { Camera, Check } from "lucide-react-native";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Animated, BackHandler, Easing, Image, KeyboardAvoidingView, Linking, Pressable, ScrollView, View } from "react-native";
+import { Stack, useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useAuth } from "../contexts/AuthContext";
-import { savePendingAvatar, uploadPendingAvatar, validateAvatar } from "../lib/avatar";
 import { takePendingRoute } from "../lib/pendingRoute";
-import { cardGlow, colors } from "../lib/theme";
-import { AppHeader, Button, ErrorBanner, Field, GlowCard, Text, initialsOf } from "../components/ui";
+import { colors } from "../lib/theme";
+import { ArrowLeftIcon } from "../components/icons";
+import { GoogleIcon } from "../components/GoogleIcon";
+import { StageTransition } from "../components/StageTransition";
+import { Button, ErrorBanner, Field, Text } from "../components/ui";
 
-// Same layout and copy as the website's Auth page: one centred card with
-// Google first, an "or" divider, then the email form.
+// Onboarding, from the "open/…" screens in Figma: a welcome screen, then sign up (email, password, name)
+// or log in (email, password), one question per screen. All of it is this one route, so the screens can
+// push sideways into each other.
 
-type Mode = "signin" | "signup" | "reset" | "photo";
+type Flow = "signup" | "signin";
+type Step = "welcome" | "email" | "password" | "name" | "reset" | "sent";
 
-function GoogleG() {
+// Where the back arrow goes from each screen.
+const PREVIOUS: Record<Exclude<Step, "welcome">, Step> = {
+  email: "welcome",
+  password: "email",
+  name: "password",
+  reset: "password",
+  sent: "welcome",
+};
+
+const MIN_PASSWORD = 6; // same as the website
+
+// The design's buttons: 4px corners; the Google one is 44 tall, the rest 36.
+const BUTTON = { borderRadius: 4 };
+
+function OptInSwitch({ value }: { value: boolean }) {
+  const t = useRef(new Animated.Value(value ? 1 : 0)).current;
+  useEffect(() => {
+    Animated.timing(t, { toValue: value ? 1 : 0, duration: 150, easing: Easing.inOut(Easing.ease), useNativeDriver: true }).start();
+  }, [value, t]);
   return (
-    <Svg width={18} height={18} viewBox="0 0 18 18">
-      <Path d="M17.64 9.2c0-.637-.057-1.251-.164-1.84H9v3.481h4.844a4.14 4.14 0 0 1-1.796 2.716v2.259h2.908c1.702-1.567 2.684-3.875 2.684-6.615Z" fill="#4285F4" />
-      <Path d="M9 18c2.43 0 4.467-.806 5.956-2.18l-2.908-2.259c-.806.54-1.837.86-3.048.86-2.344 0-4.328-1.584-5.036-3.711H.957v2.332A8.997 8.997 0 0 0 9 18Z" fill="#34A853" />
-      <Path d="M3.964 10.71A5.41 5.41 0 0 1 3.682 9c0-.593.102-1.17.282-1.71V4.958H.957A8.996 8.996 0 0 0 0 9c0 1.452.348 2.827.957 4.042l3.007-2.332Z" fill="#FBBC05" />
-      <Path d="M9 3.58c1.321 0 2.508.454 3.44 1.345l2.582-2.58C13.463.891 11.426 0 9 0A8.997 8.997 0 0 0 .957 4.958L3.964 7.29C4.672 5.163 6.656 3.58 9 3.58Z" fill="#EA4335" />
-    </Svg>
+    <View style={{ width: 44, height: 24, borderRadius: 12, padding: 2, backgroundColor: value ? colors.purple500 : colors.itemStroke }}>
+      <Animated.View
+        style={{ width: 20, height: 20, borderRadius: 10, backgroundColor: "#FFFEF5", transform: [{ translateX: t.interpolate({ inputRange: [0, 1], outputRange: [0, 20] }) }] }}
+      />
+    </View>
+  );
+}
+
+function Divider() {
+  return (
+    <View className="flex-row items-center gap-3" style={{ height: 22 }}>
+      <View className="h-px flex-1 bg-greyscale-blue-300" />
+      <Text className="pb-0.5 font-brockmann-medium text-xs leading-5 text-greyscale-blue-300">OR</Text>
+      <View className="h-px flex-1 bg-greyscale-blue-300" />
+    </View>
   );
 }
 
 export default function Login() {
+  const insets = useSafeAreaInsets();
   const { session, signIn, signUp, resetPassword, signInWithGoogle } = useAuth();
   const router = useRouter();
   const params = useLocalSearchParams<{ email?: string; mode?: string }>();
+  // A link that already says what it wants (?mode=signin, ?mode=signup, ?email=) skips the welcome screen.
+  const direct = params.mode === "signup" || params.mode === "signin" || !!params.email;
 
-  const [mode, setMode] = useState<Mode>(params.mode === "signup" ? "signup" : "signin");
+  const [flow, setFlow] = useState<Flow>(params.mode === "signup" ? "signup" : "signin");
+  const [step, setStep] = useState<Step>(direct ? "email" : "welcome");
+  const [dir, setDir] = useState<1 | -1>(1);
+  const moved = useRef(false);
+
   const [email, setEmail] = useState(params.email ?? "");
   const [password, setPassword] = useState("");
   const [name, setName] = useState("");
-  const [marketingOptIn, setMarketingOptIn] = useState(false);
+  const [marketingOptIn, setMarketingOptIn] = useState(true); // starts on, as designed
   const [error, setError] = useState("");
   const [info, setInfo] = useState("");
   const [busy, setBusy] = useState(false);
   const [googleBusy, setGoogleBusy] = useState(false);
-  const [photoUri, setPhotoUri] = useState<string | null>(null);
-  const [photoError, setPhotoError] = useState("");
-  const nameRef = useRef<TextInput>(null);
-  const passwordRef = useRef<TextInput>(null);
 
-  // Once signed in (email or Google), go where the person was headed — e.g. an invite link — else the leagues list.
+  // Once signed in (email or Google), go where the person was headed — e.g. an invite link — else the Home screen.
   useEffect(() => {
-    if (!session || mode === "photo") return;
-    takePendingRoute().then((route) => router.replace((route ?? "/leagues") as never));
-  }, [session, mode]);
+    if (!session) return;
+    takePendingRoute().then((route) => router.replace((route ?? "/home") as never));
+  }, [session, router]);
 
-  const reset = (next: Mode) => {
-    setMode(next);
+  const go = useCallback((next: Step, direction: 1 | -1 = 1) => {
+    moved.current = true;
+    setDir(direction);
+    setStep(next);
     setError("");
     setInfo("");
+  }, []);
+
+  const back = useCallback(() => {
+    if (step !== "welcome") go(PREVIOUS[step], -1);
+  }, [step, go]);
+
+  // Android's back button steps back through the screens too.
+  useFocusEffect(
+    useCallback(() => {
+      const sub = BackHandler.addEventListener("hardwareBackPress", () => {
+        if (step === "welcome") return false;
+        back();
+        return true;
+      });
+      return () => sub.remove();
+    }, [step, back]),
+  );
+
+  const start = (next: Flow) => {
+    setFlow(next);
+    setPassword("");
+    go("email");
   };
 
-  const submit = async () => {
+  const nextFromEmail = () => {
+    if (!/^\S+@\S+\.\S+$/.test(email.trim())) setError("Enter a valid email address.");
+    else go("password");
+  };
+
+  const nextFromPassword = async () => {
     setError("");
-    setInfo("");
-    if (!email.trim() || (mode !== "reset" && !password)) {
-      setError(mode === "reset" ? "Enter your email address." : "Enter your email and password.");
+    if (flow === "signup") {
+      if (password.length < MIN_PASSWORD) setError(`Use at least ${MIN_PASSWORD} characters.`);
+      else go("name");
+      return;
+    }
+    if (!password) {
+      setError("Enter your password.");
       return;
     }
     setBusy(true);
+    const { error: e } = await signIn(email.trim(), password);
+    setBusy(false);
+    if (e) setError(e.toLowerCase().includes("invalid login") ? "Invalid email or password. Please check your credentials." : e);
+  };
 
-    if (mode === "reset") {
-      const { error: e } = await resetPassword(email.trim());
-      setBusy(false);
-      if (e) setError(e);
-      else setInfo("Reset email sent! Please check your email for password reset instructions.");
+  const finishSignup = async () => {
+    setError("");
+    if (!name.trim()) {
+      setError("Enter your name.");
       return;
     }
-
-    if (mode === "signin") {
-      const { error: e } = await signIn(email.trim(), password);
-      setBusy(false);
-      if (e) {
-        setError(
-          e.toLowerCase().includes("invalid login")
-            ? "Invalid email or password. Please check your credentials."
-            : e,
-        );
-      }
-      return;
-    }
-
-    const { error: e } = await signUp(email.trim(), password, name, marketingOptIn);
+    setBusy(true);
+    const { error: e, needsConfirmation } = await signUp(email.trim(), password, name, marketingOptIn);
     setBusy(false);
     if (e) setError(e);
-    else setMode("photo");
+    else if (needsConfirmation) {
+      setPassword("");
+      go("sent");
+    }
+  };
+
+  const sendReset = async () => {
+    setError("");
+    setInfo("");
+    if (!email.trim()) {
+      setError("Enter your email address.");
+      return;
+    }
+    setBusy(true);
+    const { error: e } = await resetPassword(email.trim());
+    setBusy(false);
+    if (e) setError(e);
+    else setInfo("Reset email sent! Please check your email for password reset instructions.");
   };
 
   const google = async () => {
@@ -101,222 +173,183 @@ export default function Login() {
     if (e) setError(e);
   };
 
-  const choosePhoto = async () => {
-    setPhotoError("");
-    const result = await ImagePicker.launchImageLibraryAsync({
-      mediaTypes: ["images"],
-      allowsEditing: true,
-      aspect: [1, 1],
-      quality: 0.8,
-    });
-    if (result.canceled || !result.assets[0]) return;
-    const asset = result.assets[0];
-    const problem = validateAvatar(asset);
-    if (problem) setPhotoError(problem);
-    else setPhotoUri(asset.uri);
-  };
+  const emailField = (onSubmit: () => void) => (
+    <Field
+      small
+      label="Email"
+      value={email}
+      onChangeText={setEmail}
+      placeholder="Enter Email"
+      keyboardType="email-address"
+      autoCapitalize="none"
+      autoCorrect={false}
+      autoComplete="email"
+      textContentType="emailAddress"
+      returnKeyType="next"
+      onSubmitEditing={onSubmit}
+    />
+  );
 
-  const finishSignup = async (withPhoto: boolean) => {
-    if (withPhoto && photoUri) {
-      await savePendingAvatar(photoUri);
-      // If sign-up already produced a session (no email confirmation), upload right away.
-      if (session?.user) await uploadPendingAvatar(session.user.id);
-    }
-    if (session) {
-      setMode("signin"); // the effect above then routes onward
-      return;
-    }
-    setPassword("");
-    setMode("signin");
-    setInfo("Account created! Please check your email to confirm your account.");
-  };
+  const errorBanner = !!error && <ErrorBanner>{error}</ErrorBanner>;
 
-  const title =
-    mode === "signin" ? "Sign in" : mode === "signup" ? "Create account" : mode === "reset" ? "Reset password" : "Add a profile photo";
+  const title = step === "reset" ? "Reset Password" : flow === "signup" ? "Sign Up" : "Login";
 
   return (
-    <View className="flex-1">
-      <AppHeader showBack={false} />
-      <KeyboardAvoidingView behavior="padding" className="flex-1">
-        <ScrollView
-          keyboardShouldPersistTaps="handled"
-          contentContainerStyle={{ flexGrow: 1, justifyContent: "flex-start", padding: 16, paddingTop: 24, paddingBottom: 48 }}
-        >
-          <GlowCard style={{ width: "100%", maxWidth: 448, alignSelf: "center", borderRadius: 4 }}>
-            <Text className="pt-1.5 text-center font-brockmann-medium text-xl leading-7">{title}</Text>
+    <View className="flex-1" style={{ paddingTop: insets.top }}>
+      {/* On iPhone, swiping back would leave the whole flow, so it's only on for the first screens. */}
+      <Stack.Screen options={{ gestureEnabled: step === "welcome" || step === "email" }} />
 
-            {mode === "photo" ? (
-              <View className="items-center gap-4">
-                <Text className="text-center text-sm leading-5 text-greyscale-blue-300">
-                  You can add a photo now or do it later from your profile.
-                </Text>
-                <Pressable
-                  onPress={choosePhoto}
-                  className="h-24 w-24 items-center justify-center overflow-hidden rounded-full"
-                  style={{ borderWidth: photoUri ? 0 : 2, borderStyle: "dashed", borderColor: colors.buttonStroke, backgroundColor: colors.uiPrimary }}
-                >
-                  {photoUri ? (
-                    <Image source={{ uri: photoUri }} style={{ width: 96, height: 96 }} />
-                  ) : (
-                    <View className="items-center gap-1">
-                      <Camera size={20} color={colors.textGrey} />
-                      <Text className="text-[11px] text-greyscale-blue-300">{initialsOf(name || email)}</Text>
-                    </View>
-                  )}
-                </Pressable>
-                {!!photoError && <ErrorBanner>{photoError}</ErrorBanner>}
-                <Button label={photoUri ? "Change photo" : "Choose photo"} variant="outline" small inline onPress={choosePhoto} />
-                <View className="w-full">
-                  <Button label="Continue" variant="brand" disabled={!photoUri} onPress={() => finishSignup(true)} />
+      {step !== "welcome" && (
+        <View style={{ height: 48, justifyContent: "center" }}>
+          <Text className="text-center font-brockmann-bold text-lg leading-6" style={{ letterSpacing: 0.72 }}>
+            {title}
+          </Text>
+          <Pressable onPress={back} hitSlop={12} accessibilityRole="button" accessibilityLabel="Back" style={{ position: "absolute", left: 12, top: 12 }}>
+            <ArrowLeftIcon />
+          </Pressable>
+        </View>
+      )}
+
+      <KeyboardAvoidingView behavior="padding" className="flex-1">
+        <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{ flexGrow: 1, paddingBottom: insets.bottom + 18 }}>
+          <StageTransition key={step} dir={dir} animate={moved.current} style={{ flexGrow: 1 }}>
+            {step === "welcome" ? (
+              <View style={{ flexGrow: 1, justifyContent: "center", alignItems: "center", paddingHorizontal: 42, paddingVertical: 24 }}>
+                <View style={{ width: "100%", maxWidth: 340, alignItems: "center", gap: 24 }}>
+                  <Text className="text-center font-chaney uppercase" style={{ fontSize: 32, lineHeight: 32 }}>
+                    {"Your picks\nyour glory"}
+                  </Text>
+                  {/* The art is a square with wide margins; the design crops into it. */}
+                  <View style={{ width: 217, height: 225, overflow: "hidden" }}>
+                    <Image
+                      source={require("../assets/figma/onboarding-trophy.png")}
+                      fadeDuration={0}
+                      style={{ position: "absolute", width: 337.5, height: 337.5, left: -70.5, top: -56.25 }}
+                    />
+                  </View>
+                  <Text className="text-center font-brockmann-medium" style={{ fontSize: 16, lineHeight: 22 }}>
+                    Turn your film obsession into friendly competition. Draft movies, rack up points, and settle once and for all who has the
+                    best taste in cinema.
+                  </Text>
+                  <View style={{ width: "100%", gap: 12 }}>
+                    <Button label="Get Started" variant="brand" small style={BUTTON} onPress={() => start("signup")} />
+                    <Button label="Login" variant="ghost" small style={BUTTON} onPress={() => start("signin")} />
+                  </View>
                 </View>
-                <Pressable onPress={() => finishSignup(false)} hitSlop={8}>
-                  <Text className="text-sm text-greyscale-blue-300 underline">Skip for now</Text>
-                </Pressable>
               </View>
             ) : (
-              <>
-                {mode !== "reset" && (
+              <View style={{ padding: 18, gap: 32, width: "100%", maxWidth: 448, alignSelf: "center" }}>
+                {step === "email" && (
                   <>
-                    <Button
-                      label={googleBusy ? "Redirecting..." : "Continue with Google"}
-                      variant="outline"
-                      icon={<GoogleG />}
-                      disabled={googleBusy}
-                      onPress={google}
-                    />
-                    <View className="flex-row items-center gap-3">
-                      <View className="h-px flex-1 bg-greyscale-purp-600" />
-                      <Text className="text-[13px] text-greyscale-blue-300">or</Text>
-                      <View className="h-px flex-1 bg-greyscale-purp-600" />
+                    <View style={{ gap: 18 }}>
+                      <Button
+                        label={googleBusy ? "Redirecting..." : "Continue with Google"}
+                        variant="outline"
+                        small
+                        icon={<GoogleIcon />}
+                        style={{ ...BUTTON, height: 44 }}
+                        disabled={googleBusy}
+                        onPress={google}
+                      />
+                      <Divider />
+                      {emailField(nextFromEmail)}
+                      {errorBanner}
+                    </View>
+                    <Button label="Next" variant="brand" small style={BUTTON} onPress={nextFromEmail} />
+                  </>
+                )}
+
+                {step === "password" && (
+                  <>
+                    <View style={{ gap: 18 }}>
+                      <Field
+                        small
+                        label="Password"
+                        value={password}
+                        onChangeText={setPassword}
+                        placeholder="Enter Password"
+                        secureTextEntry
+                        autoFocus
+                        autoCapitalize="none"
+                        autoComplete={flow === "signin" ? "current-password" : "new-password"}
+                        textContentType={flow === "signin" ? "password" : "newPassword"}
+                        returnKeyType={flow === "signin" ? "go" : "next"}
+                        onSubmitEditing={nextFromPassword}
+                      />
+                      {errorBanner}
+                    </View>
+                    <View style={{ gap: 18 }}>
+                      <Button label={busy ? "Please wait..." : "Continue"} variant="brand" small style={BUTTON} disabled={busy} onPress={nextFromPassword} />
+                      {flow === "signin" && (
+                        <Pressable onPress={() => go("reset")} hitSlop={8} className="self-center">
+                          <Text className="font-brockmann-medium text-xs leading-5 text-greyscale-blue-300">Forgot your password?</Text>
+                        </Pressable>
+                      )}
                     </View>
                   </>
                 )}
 
-                {!!error && <ErrorBanner>{error}</ErrorBanner>}
-                {!!info && (
-                  <View className="rounded border border-teal-200 bg-teal-900 p-3">
-                    <Text className="font-brockmann-medium text-sm text-teal-200">{info}</Text>
-                  </View>
-                )}
-
-                <View className="gap-4">
-                  <Field
-                    label="Email"
-                    value={email}
-                    onChangeText={setEmail}
-                    placeholder="Enter Email Address"
-                    keyboardType="email-address"
-                    autoCapitalize="none"
-                    autoCorrect={false}
-                    autoComplete="email"
-                    textContentType="emailAddress"
-                    returnKeyType={mode === "reset" ? "send" : "next"}
-                    blurOnSubmit={mode === "reset"}
-                    onSubmitEditing={() => (mode === "reset" ? submit() : (mode === "signup" ? nameRef : passwordRef).current?.focus())}
-                  />
-                  {mode === "signup" && (
+                {step === "name" && (
+                  <>
                     <Field
+                      small
                       label="Name"
                       value={name}
                       onChangeText={setName}
                       placeholder="Enter Your Name"
+                      autoFocus
                       autoCapitalize="words"
                       autoComplete="name"
                       textContentType="name"
-                      inputRef={nameRef}
-                      returnKeyType="next"
-                      blurOnSubmit={false}
-                      onSubmitEditing={() => passwordRef.current?.focus()}
+                      returnKeyType="done"
                     />
-                  )}
-                  {mode !== "reset" && (
-                    <Field
-                      label="Password"
-                      value={password}
-                      onChangeText={setPassword}
-                      placeholder="Enter Password"
-                      secureTextEntry
-                      autoCapitalize="none"
-                      autoComplete={mode === "signin" ? "current-password" : "new-password"}
-                      textContentType={mode === "signin" ? "password" : "newPassword"}
-                      inputRef={passwordRef}
-                      returnKeyType="go"
-                      onSubmitEditing={submit}
-                    />
-                  )}
-                </View>
-
-                {mode === "signup" && (
-                  <Pressable onPress={() => setMarketingOptIn((v) => !v)} className="flex-row items-start gap-3">
-                    <View
-                      style={{
-                        width: 18,
-                        height: 18,
-                        marginTop: 2,
-                        borderRadius: 4,
-                        alignItems: "center",
-                        justifyContent: "center",
-                        borderWidth: 1,
-                        borderColor: colors.accent,
-                        backgroundColor: marketingOptIn ? colors.brand : "transparent",
-                      }}
+                    <Pressable
+                      onPress={() => setMarketingOptIn((v) => !v)}
+                      accessibilityRole="switch"
+                      accessibilityState={{ checked: marketingOptIn }}
+                      className="flex-row items-start"
+                      style={{ gap: 18 }}
                     >
-                      {marketingOptIn && <Check size={13} color="#FCFFFF" />}
-                    </View>
-                    <Text className="flex-1 text-[13px] leading-5 text-greyscale-blue-300">
-                      I want to receive product updates and occasional news from Movie Drafter. See our{" "}
-                      <Text
-                        className="text-[13px] text-brand"
-                        onPress={() => Linking.openURL("https://moviedrafter.com/privacy-policy")}
-                      >
-                        Privacy Policy
+                      <OptInSwitch value={marketingOptIn} />
+                      <Text className="flex-1 text-sm leading-5">
+                        I want to receive product updates and occasional news from Movie Drafter. See our{" "}
+                        <Text className="text-sm underline" onPress={() => Linking.openURL("https://moviedrafter.com/privacy-policy")}>
+                          Privacy Policy
+                        </Text>
+                        .
                       </Text>
-                      .
+                    </Pressable>
+                    {errorBanner}
+                    <Button label={busy ? "Please wait..." : "Sign Up"} variant="brand" small style={BUTTON} disabled={busy} onPress={finishSignup} />
+                  </>
+                )}
+
+                {step === "reset" && (
+                  <>
+                    <View style={{ gap: 18 }}>
+                      {emailField(sendReset)}
+                      {errorBanner}
+                      {!!info && (
+                        <View className="rounded border border-teal-200 bg-teal-900 p-3">
+                          <Text className="font-brockmann-medium text-sm text-teal-200">{info}</Text>
+                        </View>
+                      )}
+                    </View>
+                    <Button label={busy ? "Sending..." : "Send Reset Email"} variant="brand" small style={BUTTON} disabled={busy} onPress={sendReset} />
+                  </>
+                )}
+
+                {step === "sent" && (
+                  <>
+                    <Text className="text-center font-brockmann-medium" style={{ fontSize: 16, lineHeight: 22 }}>
+                      Account created! Please check your email to confirm your account.
                     </Text>
-                  </Pressable>
+                    <Button label="Back to Login" variant="brand" small style={BUTTON} onPress={() => start("signin")} />
+                  </>
                 )}
-
-                {mode === "signin" && (
-                  <Pressable onPress={() => reset("reset")} className="-mt-3 self-end" hitSlop={8}>
-                    <Text className="text-sm text-greyscale-blue-300">Forgot your password?</Text>
-                  </Pressable>
-                )}
-
-                <Button
-                  label={
-                    busy
-                      ? mode === "reset"
-                        ? "Sending..."
-                        : "Please wait..."
-                      : mode === "signin"
-                        ? "Login"
-                        : mode === "signup"
-                          ? "Sign Up"
-                          : "Send Reset Email"
-                  }
-                  variant="brand"
-                  disabled={busy}
-                  onPress={submit}
-                />
-
-                {mode === "reset" ? (
-                  <Button label="Back to Sign In" variant="link" inline onPress={() => reset("signin")} />
-                ) : (
-                  <View className="items-center">
-                    <Text className="mb-1.5 text-sm text-greyscale-blue-300">
-                      {mode === "signin" ? "Don't have an account?" : "Already have an account?"}
-                    </Text>
-                    <Button
-                      label={mode === "signin" ? "Create account" : "Sign in instead"}
-                      variant="link"
-                      inline
-                      onPress={() => reset(mode === "signin" ? "signup" : "signin")}
-                    />
-                  </View>
-                )}
-              </>
+              </View>
             )}
-          </GlowCard>
+          </StageTransition>
         </ScrollView>
       </KeyboardAvoidingView>
     </View>

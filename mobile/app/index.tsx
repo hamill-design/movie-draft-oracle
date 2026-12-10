@@ -2,7 +2,7 @@ import { Redirect } from "expo-router";
 import { ActivityIndicator, View } from "react-native";
 import { useAuth } from "../contexts/AuthContext";
 
-// Decides where to send you on launch: the leagues list if you're signed in,
+// Decides where to send you on launch: the Home screen if you're signed in,
 // the login screen if you're not.
 export default function Index() {
   const { session, loading } = useAuth();
@@ -15,5 +15,5 @@ export default function Index() {
     );
   }
 
-  return <Redirect href={session ? "/leagues" : "/login"} />;
+  return <Redirect href={session ? "/home" : "/login"} />;
 }

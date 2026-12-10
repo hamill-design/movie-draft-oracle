@@ -221,7 +221,7 @@ export async function createMultiplayerDraft(args: {
     p_option: args.option,
     p_categories: args.categories,
     p_participants: args.emails,
-    p_participant_name: "Host",
+    p_participant_name: args.hostName || "Host",
     p_ai_participant_names: [],
   });
   if (error) throw error;

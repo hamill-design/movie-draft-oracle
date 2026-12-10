@@ -1,3 +1,4 @@
+import { useNavSpace } from "../../lib/navSpace";
 import { useEffect, useMemo, useState } from "react";
 import { ScrollView, View } from "react-native";
 import { useLocalSearchParams, useRouter } from "expo-router";
@@ -8,13 +9,14 @@ import { buildBoard } from "../../lib/draftBoard";
 import type { DraftParticipant, DraftPickRow, DraftRoom } from "../../hooks/useDraftRoom";
 import { DraftBoardTable } from "../../components/DraftBoard";
 import { VotingPanel } from "../../components/VotingPanel";
-import { AppHeader, Button, GlowCard, PageHero, Text } from "../../components/ui";
+import { Button, GlowCard, PageHero, Text } from "../../components/ui";
 
 const cleanActor = (s: string) => (s.includes("|") ? s.split("|")[0] : s);
 
 // Where a shared voting link lands (moviedrafter.com/vote/:id or moviedrafter://vote/:id):
 // completed rosters (scores hidden), then the voting card.
 export default function VoteScreen() {
+  const navSpace = useNavSpace();
   const { draftId } = useLocalSearchParams<{ draftId: string }>();
   const router = useRouter();
   const insets = useSafeAreaInsets();
@@ -51,11 +53,10 @@ export default function VoteScreen() {
   if (!authLoading && !session) {
     return (
       <View className="flex-1">
-        <AppHeader backHref="/leagues" showBack={false} />
         <View className="flex-1 items-center justify-center p-4">
           <GlowCard style={{ width: "100%", maxWidth: 420, alignItems: "center" }}>
             <Text className="text-center font-brockmann-medium text-xl leading-7">Sign in to cast your vote.</Text>
-            <Button label="Sign in" variant="brand" inline onPress={() => router.replace("/login")} />
+            <Button label="Sign in" variant="brand" inline onPress={() => router.replace("/login?mode=signin")} />
           </GlowCard>
         </View>
       </View>
@@ -64,8 +65,7 @@ export default function VoteScreen() {
 
   return (
     <View className="flex-1">
-      <AppHeader backHref="/leagues" />
-      <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: insets.bottom + 48, gap: 24 }}>
+      <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 48 + navSpace, gap: 24 }}>
         {error ? (
           <GlowCard style={{ alignItems: "center" }}>
             <Text className="text-center text-sm text-greyscale-blue-300">{error}</Text>

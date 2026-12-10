@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { supabase } from "../lib/supabase";
+import { uniqueChannel } from "../lib/realtime";
 import { useAuth } from "../contexts/AuthContext";
 
 // Voting for a finished multiplayer draft: the host switches it on (private, or
@@ -82,7 +83,7 @@ export function useDraftVoting(draftId: string | undefined) {
   useEffect(() => {
     if (!draftId) return;
     const channel = supabase
-      .channel(`mobile-voting-${draftId}`)
+      .channel(uniqueChannel(`mobile-voting-${draftId}`))
       .on("postgres_changes", { event: "UPDATE", schema: "public", table: "drafts", filter: `id=eq.${draftId}` }, load)
       .on(
         "postgres_changes",

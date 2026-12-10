@@ -18,6 +18,21 @@ export async function savePendingAvatar(uri: string): Promise<void> {
   await AsyncStorage.setItem(PENDING_KEY, uri);
 }
 
+// Uploads a picture straight away (the Account Information screen) and returns its new address; throws if it fails.
+export async function uploadAvatar(userId: string, uri: string): Promise<string> {
+  const blob = await (await fetch(uri)).blob();
+  const path = `${userId}/avatar.jpg`;
+  const { error } = await supabase.storage
+    .from("avatars")
+    .upload(path, blob, { contentType: "image/jpeg", upsert: true, cacheControl: "3600" });
+  if (error) throw error;
+  const { data } = supabase.storage.from("avatars").getPublicUrl(path);
+  const url = `${data.publicUrl}?t=${Date.now()}`;
+  const { error: updateError } = await supabase.from("profiles").update({ avatar_url: url }).eq("id", userId);
+  if (updateError) throw updateError;
+  return url;
+}
+
 export async function uploadPendingAvatar(userId: string): Promise<void> {
   const uri = await AsyncStorage.getItem(PENDING_KEY);
   if (!uri) return;

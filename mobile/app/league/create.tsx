@@ -1,5 +1,6 @@
+import { useNavSpace } from "../../lib/navSpace";
 import { useState } from "react";
-import { Alert, KeyboardAvoidingView, Pressable, ScrollView, View } from "react-native";
+import { KeyboardAvoidingView, Pressable, ScrollView, View } from "react-native";
 import { useRouter } from "expo-router";
 import { Mail, Tag, X } from "lucide-react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -8,7 +9,8 @@ import { useLeagueActions } from "../../hooks/useLeagues";
 import { supabase } from "../../lib/supabase";
 import { colors } from "../../lib/theme";
 import { LeagueTrophy } from "../../components/brand";
-import { AppHeader, Button, Field, GlowCard, SectionHeader, Text } from "../../components/ui";
+import { Button, Field, GlowCard, SectionHeader, Text } from "../../components/ui";
+import { showAlert } from "../../lib/alert";
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -38,6 +40,7 @@ async function sendInvitesForLeague(
 }
 
 export default function CreateLeague() {
+  const navSpace = useNavSpace();
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const { user } = useAuth();
@@ -62,7 +65,7 @@ export default function CreateLeague() {
     const league = await createLeague(trimmed);
     if (!league) {
       setSubmitting(false);
-      Alert.alert("Something went wrong", "Could not create league. Try again.");
+      showAlert("Something went wrong", "Could not create league. Try again.");
       return;
     }
 
@@ -75,7 +78,7 @@ export default function CreateLeague() {
           emails,
         );
       } catch {
-        Alert.alert("League created", "Invites could not be sent. Add them from league settings.");
+        showAlert("League created", "Invites could not be sent. Add them from league settings.");
       }
     }
 
@@ -85,11 +88,10 @@ export default function CreateLeague() {
 
   return (
     <View className="flex-1">
-      <AppHeader backHref="/leagues" />
       <KeyboardAvoidingView behavior="padding" className="flex-1">
         <ScrollView
           keyboardShouldPersistTaps="handled"
-          contentContainerStyle={{ padding: 24, paddingBottom: insets.bottom + 48, gap: 24 }}
+          contentContainerStyle={{ padding: 24, paddingBottom: 48 + navSpace, gap: 24 }}
         >
           {/* Hero */}
           <View className="items-center gap-6 py-6">

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AppState } from "react-native";
 import { supabase } from "../lib/supabase";
+import { uniqueChannel } from "../lib/realtime";
 import { useAuth } from "../contexts/AuthContext";
 
 // A lean, signed-in-only version of the web app's useMultiplayerDraft hook —
@@ -144,7 +145,7 @@ export function useDraftRoom(draftId: string | undefined) {
   useEffect(() => {
     if (!draftId) return;
     const channel = supabase
-      .channel(`mobile-draft-room-${draftId}`)
+      .channel(uniqueChannel(`mobile-draft-room-${draftId}`))
       .on(
         "postgres_changes",
         { event: "*", schema: "public", table: "drafts", filter: `id=eq.${draftId}` },
@@ -188,11 +189,17 @@ export function useDraftRoom(draftId: string | undefined) {
   useEffect(() => {
     if (!draftId || !userId) return;
     let active = AppState.currentState === "active";
+    let gone = false;
     const beat = () => {
-      if (!active) return;
+      if (!active || gone) return;
       supabase
         .rpc("heartbeat_draft_presence", { p_draft_id: draftId, p_participant_id: userId })
-        .then(({ error: e }) => e && console.warn("Presence heartbeat failed:", e.message));
+        .then(({ error: e }) => {
+          if (!e) return;
+          // The draft was deleted, or you're no longer in it.
+          if (/access denied/i.test(e.message)) gone = true;
+          else console.warn("Presence heartbeat failed:", e.message);
+        });
     };
     beat();
     const interval = setInterval(() => {
@@ -243,10 +250,11 @@ export function useDraftRoom(draftId: string | undefined) {
   const startDraft = useCallback(async (): Promise<string | null> => {
     if (!draftId || !userId) return "Not signed in.";
     setStarting(true);
-    const { error: rpcError } = await supabase.rpc("start_multiplayer_draft_unified", {
-      p_draft_id: draftId,
-      p_participant_id: userId,
-    });
+    // A public game has its own start (it fills empty seats with bots); a private draft starts as before.
+    const { data: isPublic } = await supabase.rpc("draft_is_public", { p_draft_id: draftId });
+    const { error: rpcError } = isPublic
+      ? await supabase.rpc("start_public_table", { p_draft_id: draftId, p_fill_bots: true })
+      : await supabase.rpc("start_multiplayer_draft_unified", { p_draft_id: draftId, p_participant_id: userId });
     setStarting(false);
     if (rpcError) return rpcError.message;
     await load(true);

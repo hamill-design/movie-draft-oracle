@@ -1,13 +1,16 @@
 import { useState, type ReactNode, type Ref } from "react";
 import {
   ActivityIndicator,
+  Platform,
   Pressable,
+  StyleSheet,
   Text as RNText,
   TextInput,
   View,
   type StyleProp,
   type TextInputProps,
   type TextProps,
+  type TextStyle,
   type ViewStyle,
 } from "react-native";
 import { useRouter } from "expo-router";
@@ -25,60 +28,29 @@ import { ArrowLeftIcon } from "./icons";
 // text-* classes that set size/alignment/wrapping rather than colour.
 const NON_COLOR_TEXT = /^text-(xs|sm|base|lg|[2-9]?xl|\[\d+(\.\d+)?(px|rem)?\]|left|right|center|justify|start|end|ellipsis|clip|wrap|nowrap|balance|pretty)$/;
 
+// Chaney reserves ~1.254x its size for a line, but our headings squeeze it into a line exactly as tall as the type (28/28, 20/20 ...).
+// Android centres the text in that line; iOS keeps the full-height line at the top, so the text sits (natural - lineHeight) / 2 too high.
+// Shifting it back down on iOS lines it up with whatever sits beside it (icons, buttons).
+const CHANEY_LINE = 1.254;
+
 export function Text({ className = "", ...props }: TextProps & { className?: string }) {
   const hasFont = /\bfont-(brockmann|chaney)/.test(className);
+  if (Platform.OS === "ios" && /\bfont-chaney\b/.test(className)) {
+    const flat = StyleSheet.flatten(props.style) as TextStyle | undefined;
+    const shift = flat?.fontSize && flat?.lineHeight ? (CHANEY_LINE * flat.fontSize - flat.lineHeight) / 2 : 0;
+    if (shift > 0) props = { ...props, style: [props.style, { transform: [{ translateY: shift }] }] };
+  }
   // Default to the website's light text colour only when the caller didn't pick a colour —
   // otherwise the default and the requested colour fight and the default can win.
   const hasColor = className.split(/\s+/).some((t) => t.startsWith("text-") && !NON_COLOR_TEXT.test(t));
   return <RNText {...props} className={`${hasColor ? "" : "text-greyscale-blue-100"} ${hasFont ? "" : "font-brockmann"} ${className}`} />;
 }
 
-// ───────────────────────────── Header ─────────────────────────────
-// Website header: dark #0E0F0F bar with the wordmark. On phone: back arrow, logo, optional right slot.
-export function AppHeader({
-  onBack,
-  right,
-  showBack = true,
-  backHref,
-}: {
-  onBack?: () => void;
-  right?: ReactNode;
-  showBack?: boolean;
-  backHref?: string;
-}) {
-  const router = useRouter();
-  const insets = useSafeAreaInsets();
-  const goBack = () => {
-    if (onBack) return onBack();
-    if (router.canGoBack()) router.back();
-    else router.replace((backHref ?? "/leagues") as never);
-  };
-  return (
-    <View style={{ paddingTop: insets.top, backgroundColor: colors.sectionContainer }}>
-      <View className="flex-row items-center justify-between px-[18px] py-[14px]">
-        <View style={{ width: 72, alignItems: "flex-start" }}>
-          {showBack && (
-            <Pressable onPress={goBack} hitSlop={12} className="active:opacity-70">
-              <ArrowLeftIcon size={24} color={colors.textPrimary} />
-            </Pressable>
-          )}
-        </View>
-        <LogoLong width={170} color={colors.brand} />
-        <View style={{ width: 72, alignItems: "flex-end" }}>{right}</View>
-      </View>
-    </View>
-  );
-}
-
-// Older screens call this with a title; the website puts titles in the page hero instead.
-export function ScreenHeader({ right, backHref }: { title?: string; right?: ReactNode; backHref?: string }) {
-  return <AppHeader right={right} backHref={backHref} />;
-}
-
 // ───────────────────────────── Buttons ─────────────────────────────
-type ButtonVariant = "gold" | "brand" | "outline" | "ghost" | "link";
+type ButtonVariant = "gold" | "brand" | "outline" | "ghost" | "link" | "danger";
 
-// gold = main call to action (#FFD60A on #2B2D2D); brand = #7142FF; outline = #1D1D1F + #666469 stroke.
+// gold = main call to action (#FFD60A on #2B2D2D); brand = #7142FF; outline = #1D1D1F + #666469 stroke;
+// danger = red, for something that can't be undone.
 // `inline` makes it auto-width and centred like the website's CTAs; default fills its container.
 export function Button({
   label,
@@ -89,6 +61,7 @@ export function Button({
   inline = false,
   small = false,
   icon,
+  style,
 }: {
   label: string;
   onPress: () => void;
@@ -98,6 +71,7 @@ export function Button({
   inline?: boolean;
   small?: boolean;
   icon?: ReactNode;
+  style?: ViewStyle;
 }) {
   const inactive = disabled || loading;
   const surface =
@@ -115,7 +89,7 @@ export function Button({
     <Pressable
       onPress={onPress}
       disabled={inactive}
-      style={inline ? { alignSelf: "center" } : undefined}
+      style={[inline ? { alignSelf: "center" } : null, variant === "danger" ? { backgroundColor: colors.danger } : null, style]}
       className={`items-center justify-center rounded-control ${size} ${surface} ${inactive ? "opacity-50" : "active:opacity-80"}`}
     >
       {loading ? (
@@ -228,24 +202,37 @@ export function PageHero({
 }
 
 // ───────────────────────────── Forms ─────────────────────────────
+// On iPhone a one-line text field with a fixed lineHeight draws its text low (Android is fine). Dropping the lineHeight and
+// using it as the field's height instead keeps the same size and lets iOS centre the text. Use for single-line TextInputs.
+export function singleLineInputStyle(style: StyleProp<TextStyle>): StyleProp<TextStyle> {
+  if (Platform.OS !== "ios") return style;
+  const { lineHeight, ...rest } = StyleSheet.flatten(style) ?? {};
+  return lineHeight ? [rest, { height: lineHeight }] : rest;
+}
+
 // Field: label above, #1D1D1F input with a 1px #666469 stroke and 2px radius.
 export function Field({
   label,
   strokeColor = "#666469",
   inputStyle,
   inputRef,
+  small = false,
   ...props
-}: TextInputProps & { label?: string; strokeColor?: string; inputStyle?: StyleProp<ViewStyle>; inputRef?: Ref<TextInput> }) {
+}: TextInputProps & { label?: string; strokeColor?: string; inputStyle?: StyleProp<ViewStyle>; inputRef?: Ref<TextInput>; small?: boolean }) {
+  // `small` is the sign-up design's field: 12px type, near-black fill, 4px radius, 44px tall.
+  const fontSize = small ? 12 : 14;
   // Password fields get a show/hide eye button.
   const isPassword = !!props.secureTextEntry;
   const [hidden, setHidden] = useState(true);
   return (
-    <View className="gap-[9px]">
-      {!!label && <Text className="font-brockmann-medium text-sm leading-5">{label}</Text>}
+    <View className="gap-[9px]" style={small ? { paddingTop: 3 } : undefined}>
+      {!!label && <Text className={`font-brockmann-medium ${small ? "text-xs" : "text-sm"} leading-5`}>{label}</Text>}
       <View
         className="flex-row items-center"
         style={[
           { backgroundColor: colors.uiPrimary, borderRadius: 2, borderWidth: 1, borderColor: strokeColor, paddingHorizontal: 16, paddingVertical: 12, gap: 8 },
+          // The border sits inside the design's box, so the padding gives up 1px.
+          small && { backgroundColor: colors.sectionContainer, borderRadius: 4, paddingHorizontal: 15, paddingVertical: 11 },
           inputStyle,
         ]}
       >
@@ -254,7 +241,7 @@ export function Field({
           placeholderTextColor={colors.textGrey}
           {...props}
           secureTextEntry={isPassword ? hidden : false}
-          style={[{ flex: 1, fontFamily: "Brockmann-Medium", fontSize: 14, lineHeight: 20, color: colors.textPrimary, padding: 0 }, props.style]}
+          style={singleLineInputStyle([{ flex: 1, fontFamily: "Brockmann-Medium", fontSize, lineHeight: 20, color: colors.textPrimary, padding: 0 }, props.style])}
         />
         {isPassword && (
           <Pressable

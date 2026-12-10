@@ -1,5 +1,6 @@
+import { useNavSpace } from "../../lib/navSpace";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Alert, Linking, ScrollView, View } from "react-native";
+import { Linking, ScrollView, View } from "react-native";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { CalendarClock, Settings } from "lucide-react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -40,7 +41,8 @@ import { LeagueDraftCard } from "../../components/league/LeagueDraftCard";
 import { LeagueMessageBoard } from "../../components/league/LeagueMessageBoard";
 import { LeagueStandingsChart } from "../../components/league/LeagueStandingsChart";
 import { ScheduledDraftDetailModal } from "../../components/league/ScheduledDraftDetailModal";
-import { AppHeader, Button, GlowCard, PillTabs, RankBadge, SectionTitle, Text } from "../../components/ui";
+import { Button, GlowCard, PillTabs, RankBadge, SectionTitle, Text } from "../../components/ui";
+import { showAlert } from "../../lib/alert";
 
 const SITE = "https://moviedrafter.com";
 const ONE_HOUR_MS = 60 * 60 * 1000;
@@ -114,6 +116,7 @@ function GroupLabel({ children }: { children: string }) {
 }
 
 export default function LeagueDetail() {
+  const navSpace = useNavSpace();
   const { leagueId, tab: tabParam } = useLocalSearchParams<{ leagueId: string; tab?: string }>();
   const router = useRouter();
   const insets = useSafeAreaInsets();
@@ -232,7 +235,7 @@ export default function LeagueDetail() {
     const { data: draftId, error } = await supabase.rpc("start_league_scheduled_draft", { p_entry_id: entry.id });
     setOpeningId(null);
     if (error || !draftId) {
-      Alert.alert("Could not open draft room", error?.message ?? "Something went wrong. Please try again.");
+      showAlert("Could not open draft room", error?.message ?? "Something went wrong. Please try again.");
       return;
     }
     router.push(`/draft/${draftId}`);
@@ -243,7 +246,7 @@ export default function LeagueDetail() {
     if (msUntil <= ONE_HOUR_MS) {
       if (isAdmin) openDraftRoom(entry);
       else
-        Alert.alert(
+        showAlert(
           "Waiting for the admin",
           'The admin will open the draft room. You\'ll see a "Join Draft" button as soon as it\'s ready.',
         );
@@ -258,7 +261,7 @@ export default function LeagueDetail() {
   };
 
   const confirmRemove = (entry: LeagueDraftEntry) =>
-    Alert.alert(
+    showAlert(
       "Remove from league history?",
       "This removes the draft entry from this league's history. The draft itself is not deleted — it will still be accessible via its direct link. This action cannot be undone.",
       [
@@ -268,7 +271,7 @@ export default function LeagueDetail() {
           style: "destructive",
           onPress: async () => {
             const ok = await removeScheduledDraft(entry.id);
-            if (!ok) Alert.alert("Could not remove draft", "Something went wrong. Please try again.");
+            if (!ok) showAlert("Could not remove draft", "Something went wrong. Please try again.");
           },
         },
       ],
@@ -284,14 +287,14 @@ export default function LeagueDetail() {
         setInviteBusy(null);
         return;
       }
-      Alert.alert("Could not accept invite", "Something went wrong. Please try again.");
+      showAlert("Could not accept invite", "Something went wrong. Please try again.");
     } else {
       const ok = await declineInvite(myInvite.id);
       if (ok) {
         router.replace("/leagues");
         return;
       }
-      Alert.alert("Could not decline invite", "Something went wrong. Please try again.");
+      showAlert("Could not decline invite", "Something went wrong. Please try again.");
     }
     setInviteBusy(null);
   };
@@ -312,7 +315,6 @@ export default function LeagueDetail() {
   if (leagueLoading || invitesLoading) {
     return (
       <View className="flex-1">
-        <AppHeader backHref="/leagues" />
         <View className="flex-1 items-center justify-center">
           <Text className="text-sm">Loading…</Text>
         </View>
@@ -323,7 +325,6 @@ export default function LeagueDetail() {
   if (!league) {
     return (
       <View className="flex-1">
-        <AppHeader backHref="/leagues" />
         <View className="flex-1 items-center justify-center gap-6 p-4">
           <Text className="text-sm text-greyscale-blue-200">League not found.</Text>
           <Button label="Back to leagues" variant="outline" inline onPress={() => router.replace("/leagues")} />
@@ -336,7 +337,6 @@ export default function LeagueDetail() {
   if (myInvite && !isMember) {
     return (
       <View className="flex-1">
-        <AppHeader backHref="/leagues" />
         <View className="flex-1 items-center justify-center p-4">
           <GlowCard
             gap={16}
@@ -382,10 +382,9 @@ export default function LeagueDetail() {
 
   return (
     <View className="flex-1">
-      <AppHeader backHref="/leagues" />
       <ScrollView
         keyboardShouldPersistTaps="handled"
-        contentContainerStyle={{ paddingHorizontal: 12, paddingTop: 24, paddingBottom: insets.bottom + 48, gap: 24 }}
+        contentContainerStyle={{ paddingHorizontal: 12, paddingTop: 24, paddingBottom: 48 + navSpace, gap: 24 }}
       >
         {/* Hero: faded trophy behind the copy, league name in Chaney */}
         <View style={{ paddingHorizontal: 12, paddingVertical: 24 }}>

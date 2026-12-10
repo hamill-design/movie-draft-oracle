@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { ActivityIndicator, Alert, Pressable, TextInput, View } from "react-native";
+import { ActivityIndicator, Pressable, TextInput, View } from "react-native";
 import { formatDistanceToNow } from "date-fns";
 import { Image } from "expo-image";
 import { ChevronDown, ChevronUp, MessageSquare, Send, Trash2 } from "lucide-react-native";
@@ -7,6 +7,7 @@ import { useAuth } from "../../contexts/AuthContext";
 import { useLeagueMessages, type LeagueMessage } from "../../hooks/useLeagues";
 import { colors } from "../../lib/theme";
 import { Text, initialsOf } from "../ui";
+import { showAlert } from "../../lib/alert";
 
 const SHELL = {
   borderRadius: 4,
@@ -92,7 +93,7 @@ function Post({
     if (ok) {
       setReplyText("");
       setShowReplies(true);
-    } else Alert.alert("Could not post reply.");
+    } else showAlert("Could not post reply.");
   };
 
   return (
@@ -161,11 +162,11 @@ export function LeagueMessageBoard({ leagueId, isAdmin }: { leagueId: string; is
     const ok = await sendMessage(newPost);
     setPosting(false);
     if (ok) setNewPost("");
-    else Alert.alert("Could not post message.");
+    else showAlert("Could not post message.");
   };
 
   const confirmDelete = (id: string) =>
-    Alert.alert("Delete message?", "This can't be undone.", [
+    showAlert("Delete message?", "This can't be undone.", [
       { text: "Cancel", style: "cancel" },
       { text: "Delete", style: "destructive", onPress: () => deleteMessage(id) },
     ]);

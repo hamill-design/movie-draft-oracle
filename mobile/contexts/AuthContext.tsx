@@ -65,7 +65,7 @@ type AuthContextValue = {
     password: string,
     name: string,
     marketingOptIn: boolean,
-  ) => Promise<{ error: string | null }>;
+  ) => Promise<{ error: string | null; needsConfirmation?: boolean }>;
   resetPassword: (email: string) => Promise<{ error: string | null }>;
   signInWithGoogle: () => Promise<{ error: string | null }>;
   signOut: () => Promise<void>;
@@ -119,7 +119,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   // Same metadata the website sends, so the profile gets the name and the marketing choice.
   const signUp = async (email: string, password: string, name: string, marketingOptIn: boolean) => {
-    const { error } = await supabase.auth.signUp({
+    const { data, error } = await supabase.auth.signUp({
       email,
       password,
       options: {
@@ -134,7 +134,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           : error.message,
       };
     }
-    return { error: null };
+    // No session back means the address has to be confirmed from the email first.
+    return { error: null, needsConfirmation: !data.session };
   };
 
   const resetPassword = async (email: string) => {

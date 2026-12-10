@@ -1,3 +1,4 @@
+import { useNavSpace } from "../../lib/navSpace";
 import { useEffect, useRef, useState } from "react";
 import { ActivityIndicator, ScrollView, View } from "react-native";
 import { useLocalSearchParams, useRouter } from "expo-router";
@@ -6,7 +7,7 @@ import { useAuth } from "../../contexts/AuthContext";
 import { useLeagueActions } from "../../hooks/useLeagues";
 import { setPendingRoute } from "../../lib/pendingRoute";
 import { colors } from "../../lib/theme";
-import { AppHeader, Button, Field, GlowCard, Text } from "../../components/ui";
+import { Button, Field, GlowCard, Text } from "../../components/ui";
 
 // Accepts a bare token or a full invite link (https://moviedrafter.com/league/join?token=...).
 function extractToken(input: string): string {
@@ -28,6 +29,7 @@ function IconCircle({ tint, children }: { tint: string; children: React.ReactNod
 // Same states and copy as the website's invite-link page, plus a paste-the-link box
 // (invite links don't always open the app).
 export default function JoinLeague() {
+  const navSpace = useNavSpace();
   const router = useRouter();
   const { token: tokenParam } = useLocalSearchParams<{ token?: string }>();
   const { session, loading: authLoading } = useAuth();
@@ -73,8 +75,7 @@ export default function JoinLeague() {
 
   return (
     <View className="flex-1">
-      <AppHeader backHref="/leagues" />
-      <ScrollView contentContainerStyle={{ flexGrow: 1, justifyContent: "center", padding: 16 }} keyboardShouldPersistTaps="handled">
+      <ScrollView contentContainerStyle={{ flexGrow: 1, justifyContent: "center", padding: 16, paddingBottom: 16 + navSpace }} keyboardShouldPersistTaps="handled">
         <GlowCard style={{ width: "100%", maxWidth: 448, alignSelf: "center", alignItems: "center", paddingVertical: 32 }}>
           {state === "idle" && (
             <View style={{ width: "100%", gap: 16 }}>

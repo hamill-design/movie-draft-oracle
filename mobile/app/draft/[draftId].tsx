@@ -1,21 +1,26 @@
+import { useNavSpace } from "../../lib/navSpace";
 import { useEffect, useMemo, useState } from "react";
-import { ActivityIndicator, Alert, Pressable, ScrollView, Share, View } from "react-native";
+import { ActivityIndicator, Pressable, ScrollView, Share, View } from "react-native";
 import * as Clipboard from "expo-clipboard";
 import { useLocalSearchParams, useRouter } from "expo-router";
-import { Check, Clock, Copy, Film, Trophy } from "lucide-react-native";
+import { Clock, Film, Trophy } from "lucide-react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useAuth } from "../../contexts/AuthContext";
-import { isParticipantOnline, useDraftRoom } from "../../hooks/useDraftRoom";
+import { supabase } from "../../lib/supabase";
+import { useDraftRoom } from "../../hooks/useDraftRoom";
 import { useSpecCategories } from "../../hooks/useSpecCategories";
 import type { PickerMovie } from "../../hooks/useMovieSearch";
 import { buildBoard } from "../../lib/draftBoard";
-import { MONO, colors } from "../../lib/theme";
-import { MultiPersonIcon, PersonIcon } from "../../components/icons";
+import { colors } from "../../lib/theme";
 import { DraftBoardTable, PlayerRail, PlayerSlots, RosterList } from "../../components/DraftBoard";
 import { MoviePickerModal } from "../../components/MoviePickerModal";
-import { ParticipantAvatar } from "../../components/ParticipantAvatar";
+import { DraftLobby } from "../../components/DraftLobby";
+import { PublicLobby } from "../../components/PublicLobby";
+import { useDraftClock } from "../../hooks/useDraftClock";
+import { tableApi, type MyDraftState } from "../../lib/publicPlay";
 import { VotingPanel } from "../../components/VotingPanel";
-import { AppHeader, Button, GlowCard, PageHero, PillTabs, SectionHeader, Text } from "../../components/ui";
+import { Button, GlowCard, PageHero, PillTabs, SectionHeader, Text } from "../../components/ui";
+import { showAlert } from "../../lib/alert";
 
 const cleanActor = (s: string) => (s.includes("|") ? s.split("|")[0] : s);
 
@@ -38,8 +43,9 @@ function StatRow({ label, value }: { label: string; value: string }) {
 }
 
 // Lobby + live draft, laid out like the website's draft page: title, (start block), board, Draft Status card,
-// Join Code / Participants card, then voting and "View Final Scores" once complete.
+// then voting and "View Final Scores" once complete.
 export default function DraftRoom() {
+  const navSpace = useNavSpace();
   const { draftId } = useLocalSearchParams<{ draftId: string }>();
   const insets = useSafeAreaInsets();
   const router = useRouter();
@@ -58,6 +64,42 @@ export default function DraftRoom() {
     [draft, participants, picks, user?.id],
   );
 
+  // Public games have their own waiting room and a Leave button once started.
+  const [isPublic, setIsPublic] = useState<boolean | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    let retry: ReturnType<typeof setTimeout>;
+    // A failed lookup is asked again: guessing "private" would give a public game the wrong lobby.
+    const ask = () =>
+      supabase.rpc("draft_is_public", { p_draft_id: draftId }).then(({ data, error: e }) => {
+        if (cancelled) return;
+        if (e) retry = setTimeout(ask, 3000);
+        else setIsPublic(data === true);
+      });
+    ask();
+    return () => {
+      cancelled = true;
+      clearTimeout(retry);
+    };
+  }, [draftId]);
+  // Whether this player is still in a started public game (Leave Draft is only for them).
+  const [mine, setMine] = useState<MyDraftState | null>(null);
+  const started = !!draft?.turn_order?.length;
+  useEffect(() => {
+    if (!isPublic || !started) return;
+    tableApi
+      .myDraftState(draftId)
+      .then(setMine)
+      .catch(() => {});
+  }, [draftId, isPublic, started]);
+  const clock = useDraftClock({
+    draftId,
+    participantId: user?.id,
+    pickNumber: draft?.current_pick_number,
+    turnParticipantId: draft?.current_turn_participant_id || draft?.current_turn_user_id,
+    isComplete: draft?.is_complete,
+  });
+
   // When the turn moves on, follow the player on the clock again.
   const currentRow = board?.currentRowIndex ?? -1;
   useEffect(() => setSelectedRow(null), [currentRow]);
@@ -65,7 +107,6 @@ export default function DraftRoom() {
   if (room.loading) {
     return (
       <View className="flex-1">
-        <AppHeader backHref="/leagues" />
         <View className="flex-1 items-center justify-center gap-3">
           <ActivityIndicator color={colors.accent} size="large" />
           <Text className="text-sm text-greyscale-blue-300">Loading your draft...</Text>
@@ -77,7 +118,6 @@ export default function DraftRoom() {
   if (room.error || !draft || !board) {
     return (
       <View className="flex-1">
-        <AppHeader backHref="/leagues" />
         <View className="flex-1 items-center justify-center p-4">
           <GlowCard style={{ width: "100%", maxWidth: 420, alignItems: "center" }}>
             <Text className="text-center font-brockmann-bold text-2xl leading-8" style={{ letterSpacing: 0.96 }}>
@@ -119,9 +159,45 @@ export default function DraftRoom() {
     const err = await room.startDraft();
     if (err) {
       setStartError(err);
-      Alert.alert("Could not start the draft", err);
+      showAlert("Could not start the draft", err);
     }
   };
+
+  // Deleted the way the website's profile deletes a draft (public games are cancelled in PublicLobby).
+  const deleteLobby = async () => {
+    try {
+      await supabase.from("draft_picks").delete().eq("draft_id", draft.id);
+      await supabase.from("draft_participants").delete().eq("draft_id", draft.id);
+      const { error } = await supabase.from("drafts").delete().eq("id", draft.id);
+      if (error) throw error;
+      router.dismissTo("/home");
+    } catch (e) {
+      showAlert("Could not cancel the draft", (e as { message?: string })?.message ?? "Please try again.");
+    }
+  };
+
+  const leaveStarted = () =>
+    showAlert("Leave this draft?", "The draft carries on without you and your remaining picks are made for you. If you are the only real player in it, the draft is deleted.", [
+      { text: "Stay", style: "cancel" },
+      {
+        text: "Leave Draft",
+        style: "destructive",
+        onPress: async () => {
+          try {
+            await tableApi.leaveStarted(draft.id);
+            router.dismissTo("/home");
+          } catch (e) {
+            showAlert("Could not leave", e instanceof Error ? e.message : "Please try again.");
+          }
+        },
+      },
+    ]);
+
+  const cancelLobby = () =>
+    showAlert("Cancel this draft?", "It's removed for everyone. This can't be undone.", [
+      { text: "Keep Draft", style: "cancel" },
+      { text: "Cancel Draft", style: "destructive", onPress: deleteLobby },
+    ]);
 
   const submitPick = async (movie: PickerMovie, category: string): Promise<string | null> => {
     const err = await room.makePick({
@@ -136,34 +212,48 @@ export default function DraftRoom() {
     return err;
   };
 
-  const visibleParticipants = participants.filter((p) => p.status !== "invited");
 
   return (
-    <View className="flex-1">
-      <AppHeader backHref="/leagues" />
-      <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: insets.bottom + 48, gap: 24 }}>
-        <PageHero title={heroTitle} suffix={isSpec ? undefined : "MOVIES"} size={heroSize} />
-
-        {/* "Everybody Ready?" — host only, before the draft starts */}
-        {!hasStarted && participants.length >= 2 && !isComplete && isHost && (
-          <View className="items-center gap-4 p-6">
-            <View className="items-center gap-2">
-              <Text className="text-center font-brockmann-medium text-xl leading-7">Everybody Ready?</Text>
-              <Text className="text-center text-sm leading-5 text-greyscale-blue-300">
-                {joinedCount} {joinedCount === 1 ? "player has" : "players have"} joined. Click below to randomize turn order and start the draft!
-              </Text>
+    <View className="flex-1" onTouchStart={() => void clock.comeBack()}>
+      <ScrollView contentContainerStyle={{ padding: !hasStarted && !isComplete ? 8 : 16, paddingTop: 16, paddingBottom: 48 + navSpace, gap: 24 }}>
+        {!hasStarted && !isComplete ? (
+          isPublic === null ? (
+            <View style={{ paddingVertical: 80 }}>
+              <ActivityIndicator color={colors.accent} size="large" />
             </View>
-            <Pressable
-              onPress={start}
-              disabled={starting}
-              className="items-center justify-center rounded-control active:opacity-80"
-              style={{ backgroundColor: colors.purple500, paddingHorizontal: 32, paddingVertical: 16, opacity: starting ? 0.7 : 1 }}
-            >
-              <Text className="font-brockmann-semibold text-lg leading-6">{starting ? "Starting..." : "Start Draft"}</Text>
-            </Pressable>
-            {!!startError && <Text className="text-center text-sm text-[#FF6C6C]">{startError}</Text>}
-          </View>
-        )}
+          ) : isPublic ? (
+            <PublicLobby
+              draft={draft}
+              title={isSpec ? heroTitle : `${heroTitle} MOVIES`}
+              copied={copied}
+              onCopy={copyCode}
+              onShare={shareCode}
+              onStarted={room.refetch}
+              onExit={() => router.dismissTo("/home")}
+              onChanged={room.refetch}
+            />
+          ) : (
+          <DraftLobby
+            onChanged={room.refetch}
+            draft={draft}
+            title={isSpec ? heroTitle : `${heroTitle} MOVIES`}
+            participants={participants}
+            userId={user?.id}
+            isHost={isHost}
+            joinedCount={joinedCount}
+            now={room.now}
+            starting={starting}
+            startError={startError}
+            copied={copied}
+            onStart={start}
+            onCopy={copyCode}
+            onInvite={shareCode}
+            onCancel={cancelLobby}
+          />
+          )
+        ) : (
+          <>
+        <PageHero title={heroTitle} suffix={isSpec ? undefined : "MOVIES"} size={heroSize} />
 
         {/* Live board — one player at a time, plus the full board and rosters */}
         {live && (
@@ -191,7 +281,9 @@ export default function DraftRoom() {
                   <View className="items-center gap-2 py-2">
                     <Text className="font-brockmann-medium text-lg leading-6">{currentPlayer.participant_name} is thinking...</Text>
                     <ActivityIndicator color={colors.accent} />
-                    <Text className="text-center text-xs text-greyscale-blue-400">AI players make their picks from the host's web browser for now.</Text>
+                    {!clock.enabled && (
+                      <Text className="text-center text-xs text-greyscale-blue-400">AI players make their picks from the host's web browser for now.</Text>
+                    )}
                   </View>
                 )}
               </View>
@@ -209,16 +301,17 @@ export default function DraftRoom() {
               <Text className="text-center font-brockmann-semibold text-base leading-6">Draft Complete</Text>
               <Text className="text-center text-sm leading-5 text-greyscale-blue-300">All picks have been made!</Text>
             </View>
-          ) : !hasStarted && participants.length >= 2 && !isHost ? (
-            <View className="items-center gap-2">
-              <Text className="text-center font-brockmann-semibold text-base leading-6">Waiting on the Host to start the draft</Text>
-              <Text className="text-center text-sm leading-5 text-greyscale-blue-300">The host will begin the draft when ready.</Text>
-            </View>
           ) : (
             <>
               <View className="gap-3">
                 <StatRow label="Pick Number:" value={String(draft.current_pick_number)} />
                 <StatRow label="Current Turn:" value={currentPlayer?.participant_name || "Unknown"} />
+                {live && clock.secondsLeft != null && !currentPlayer?.is_ai && (
+                  <StatRow
+                    label="Time Left:"
+                    value={clock.secondsLeft >= 3600 ? `${Math.round(clock.secondsLeft / 3600)} hr` : `${Math.floor(clock.secondsLeft / 60)}:${String(clock.secondsLeft % 60).padStart(2, "0")}`}
+                  />
+                )}
               </View>
               {hasStarted && !myTurn && (
                 <View
@@ -252,55 +345,6 @@ export default function DraftRoom() {
           )}
         </GlowCard>
 
-        {/* Join Code / Participants */}
-        <GlowCard>
-          {!!draft.invite_code && (
-            <View className="gap-3">
-              <Text className="font-brockmann-bold text-2xl leading-6" style={{ letterSpacing: 0.24 }}>
-                Join Code
-              </Text>
-              <View className="flex-row flex-wrap items-center" style={{ gap: 8 }}>
-                <View className="rounded-full bg-card" style={{ paddingHorizontal: 14, paddingVertical: 4, borderWidth: 1, borderColor: colors.textPrimary }}>
-                  <Text style={{ fontFamily: MONO, fontSize: 18, lineHeight: 28, letterSpacing: 1.08 }}>{String(draft.invite_code)}</Text>
-                </View>
-                <Pressable
-                  onPress={copyCode}
-                  className="flex-row items-center gap-2 rounded-control bg-card active:opacity-80"
-                  style={{ paddingHorizontal: 12, paddingVertical: 8, borderWidth: 1, borderColor: colors.textPrimary }}
-                >
-                  <Text className="font-brockmann-medium text-sm">{copied ? "Copied!" : "Copy"}</Text>
-                  {copied ? <Check size={16} color={colors.textPrimary} /> : <Copy size={16} color={colors.textPrimary} />}
-                </Pressable>
-                <Button label="Share" variant="outline" small inline onPress={shareCode} />
-              </View>
-            </View>
-          )}
-
-          <View className="gap-4">
-            <SectionHeader icon={<MultiPersonIcon size={24} color="#BCB2FF" />} title="Participants" />
-            <View className="flex-row flex-wrap" style={{ gap: 18 }}>
-              {visibleParticipants.map((p) => (
-                <View key={p.id} className="items-center" style={{ width: 72, gap: 4 }}>
-                  <ParticipantAvatar name={p.participant_name} avatarUrl={p.avatar_url} size={64} fontSize={18} online={isParticipantOnline(p, room.now)} />
-                  <Text numberOfLines={1} className="text-[11px] text-greyscale-blue-300">
-                    {p.participant_name}
-                  </Text>
-                </View>
-              ))}
-            </View>
-          </View>
-        </GlowCard>
-
-        {participants.length < 2 && !isComplete && (
-          <View className="items-center gap-3 p-6">
-            <PersonIcon size={24} color={colors.textPrimary} />
-            <Text className="text-center font-brockmann-medium text-xl leading-7">Waiting For Players</Text>
-            <Text className="text-center text-sm leading-5 text-greyscale-blue-300">
-              Need at least 2 players to start the draft. Share the invite code above!
-            </Text>
-          </View>
-        )}
-
         {isComplete && (
           <>
             <VotingPanel draftId={draft.id} />
@@ -312,6 +356,20 @@ export default function DraftRoom() {
               <Trophy size={18} color={colors.gold} />
               <Text className="font-brockmann-medium text-sm">View Final Scores</Text>
             </Pressable>
+          </>
+        )}
+        {live && mine?.i_joined && !mine.i_left && (
+          <Pressable
+            onPress={leaveStarted}
+            accessibilityRole="button"
+            className="items-center justify-center self-center active:opacity-70"
+            style={{ borderRadius: 2, borderWidth: 1, borderColor: colors.buttonStroke, paddingHorizontal: 18, paddingVertical: 8 }}
+          >
+            <Text className="font-brockmann-semibold" style={{ fontSize: 14, lineHeight: 20, letterSpacing: 0.28 }}>
+              Leave Draft
+            </Text>
+          </Pressable>
+        )}
           </>
         )}
       </ScrollView>
