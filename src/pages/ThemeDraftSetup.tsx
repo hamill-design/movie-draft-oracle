@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { Helmet } from 'react-helmet-async';
 import { socialShareImageMetaNodes } from '@/components/seo/SocialShareImageMeta';
 import { useParams, useNavigate, Link } from 'react-router-dom';
@@ -94,11 +94,20 @@ const ThemeDraftSetup = ({ theme }: ThemeDraftSetupProps) => {
     if (leagueSetup.enabled) setDraftMode('multiplayer');
   }, [leagueSetup.enabled]);
 
+  // The host's name can change while setting up: right after sign-in it is the
+  // account email, then becomes the profile name once the profile loads. Swap the
+  // old host row out so the email isn't left behind as a second "participant".
+  const lastHostName = useRef('');
   useEffect(() => {
-    if (draftMode === 'multiplayer' && hostName && !participants.some(p => p.name === hostName)) {
-      setParticipants((prev) => [{ name: hostName, isAI: false }, ...prev]);
+    const previousHost = lastHostName.current;
+    lastHostName.current = hostName;
+    if (draftMode === 'multiplayer' && hostName) {
+      setParticipants((prev) => {
+        const others = prev.filter((p) => p.isAI || (p.name !== hostName && p.name !== previousHost));
+        return [{ name: hostName, isAI: false }, ...others];
+      });
     } else if (draftMode === 'local' && hostName) {
-      setParticipants((prev) => prev.filter((p) => p.name !== hostName));
+      setParticipants((prev) => prev.filter((p) => p.name !== hostName && p.name !== previousHost));
     }
   }, [draftMode, hostName]);
 

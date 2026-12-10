@@ -45,7 +45,14 @@ interface AuthContextType {
   session: Session | null;
   guestSession: GuestSession | null;
   isGuest: boolean;
+  /** Still working out who this is AND (for a signed-out visitor) setting up their guest session. */
   loading: boolean;
+  /**
+   * Still working out who this is (signed in or not). Unlike `loading`, it does not wait for the guest session
+   * to be created in the database, so a page that only needs to know "signed in or not" (the homepage) can show
+   * straight away even when the database is slow.
+   */
+  authLoading: boolean;
   signOut: () => Promise<void>;
   migrateGuestDraftsToUser: () => Promise<void>;
   getOrCreateGuestSession: () => Promise<GuestSession | null>;
@@ -57,6 +64,7 @@ const AuthContext = createContext<AuthContextType>({
   guestSession: null,
   isGuest: false,
   loading: true,
+  authLoading: true,
   signOut: async () => {},
   migrateGuestDraftsToUser: async () => {},
   getOrCreateGuestSession: async () => null,
@@ -298,6 +306,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     guestSession,
     isGuest,
     loading,
+    authLoading,
     signOut,
     migrateGuestDraftsToUser,
     getOrCreateGuestSession: async () => {

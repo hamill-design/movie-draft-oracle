@@ -2,7 +2,6 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Timer } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
   AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
@@ -53,8 +52,6 @@ export function PublicTableLobby({ draftId, onStarted, inviteCode }: PublicTable
   const [error, setError] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [busy, setBusy] = useState<string | null>(null);
-  const [scheduleOpen, setScheduleOpen] = useState(false);
-  const [scheduleValue, setScheduleValue] = useState('');
   const [cancelOpen, setCancelOpen] = useState(false);
   const [startConfirmOpen, setStartConfirmOpen] = useState(false);
   // True once someone who was seated here no longer is (the host removed them, or the draft started without them).
@@ -294,22 +291,9 @@ export function PublicTableLobby({ draftId, onStarted, inviteCode }: PublicTable
           : 'When the host is ready',
     });
   }
-  const linkButton = 'self-start bg-transparent font-brockmann text-sm text-[#C9B8FF] underline';
   const detailsFooter =
-    (canEdit && canSchedule) || (canSchedule && late && !info.i_am_host) ? (
+    canSchedule && late && !info.i_am_host ? (
       <>
-        {canEdit && canSchedule && (
-          <button
-            type="button"
-            onClick={() => {
-              setScheduleValue('');
-              setScheduleOpen(true);
-            }}
-            className={linkButton}
-          >
-            {scheduledMs != null ? 'Change time' : 'Set a start time'}
-          </button>
-        )}
         {!info.i_am_host && late && (
           <p className={cn(muted, 'm-0')}>
             The host is running late. If they haven't started the draft {formatCountdown(Math.max(scheduledMs! + graceMs - serverNow, 0))} from now, the next player takes over.
@@ -507,46 +491,16 @@ export function PublicTableLobby({ draftId, onStarted, inviteCode }: PublicTable
         theme={info.theme}
         option={info.option}
         playerCount={info.participants.length}
-        onSave={async (change) => {
-          await publicPlayApi.setTableSettings(draftId, { ...change, clock: change.clock ?? undefined });
+        allowSchedule={canSchedule}
+        scheduledStartAt={info.scheduled_start_at}
+        onSave={async ({ scheduledStartAt, ...change }) => {
+          if (Object.keys(change).length > 0) {
+            await publicPlayApi.setTableSettings(draftId, { ...change, clock: change.clock ?? undefined });
+          }
+          if (scheduledStartAt !== undefined) await publicPlayApi.setSchedule(draftId, scheduledStartAt);
           await load();
         }}
       />
-      {/* Edit schedule */}
-      <Dialog open={scheduleOpen} onOpenChange={setScheduleOpen}>
-        <DialogContent className="border-[#49474B] bg-[#0E0E0F] text-white sm:max-w-[420px]">
-          <DialogHeader>
-            <DialogTitle className="font-brockmann">Start time</DialogTitle>
-            <DialogDescription className="font-brockmann text-sm text-[#BDC3C2]">
-              Players are told when it changes. You still press Start yourself.
-            </DialogDescription>
-          </DialogHeader>
-          <input
-            type="datetime-local"
-            value={scheduleValue}
-            onChange={(e) => setScheduleValue(e.target.value)}
-            aria-label="New start time"
-            className="h-10 w-full rounded border border-[#49474B] bg-[#1D1D1F] px-3 font-brockmann text-sm text-white"
-          />
-          <div className="flex justify-between gap-2">
-            <Button
-              variant="outline"
-              className="border-[#49474B] bg-transparent text-white"
-              onClick={() => void run('schedule', async () => { await publicPlayApi.setSchedule(draftId, null); setScheduleOpen(false); }, "Couldn't change the time")}
-            >
-              Clear time
-            </Button>
-            <Button
-              disabled={!scheduleValue || busy === 'schedule'}
-              className="bg-[#680AFF] hover:bg-[#794DFF] text-white"
-              onClick={() => void run('schedule', async () => { await publicPlayApi.setSchedule(draftId, new Date(scheduleValue).toISOString()); setScheduleOpen(false); }, "Couldn't change the time")}
-            >
-              Save
-            </Button>
-          </div>
-        </DialogContent>
-      </Dialog>
-
       {/* Cancel confirmation */}
       {/* Start without everyone ready: the host confirms first */}
       <AlertDialog open={startConfirmOpen} onOpenChange={setStartConfirmOpen}>

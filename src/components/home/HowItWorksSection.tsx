@@ -4,19 +4,19 @@ import { useNavigate } from 'react-router-dom';
 const STEPS = [
   {
     title: 'Choose your draft format',
-    body: "Pick from Draft by Filmography (an actor or director's catalog), Draft by Year (all films from a specific year), or a Special Draft with a curated theme like 90s thrillers or Best Picture winners.",
+    body: "Pick Draft by Filmography (an actor or director's catalog), Draft by Year (every film from one year), or a Special Draft with a curated theme like 90s thrillers or Best Picture winners.",
   },
   {
     title: 'Add your friends',
-    body: 'Play locally with everyone on one device, or invite friends via email or using an invite code to participate in an online multiplayer draft. Or start a new draft based within your league to keep the group together.',
+    body: 'Play locally with everyone on one device, or invite friends by email or invite code for an online multiplayer draft. You can also start a draft inside your league to keep the group together.',
   },
   {
     title: 'Draft your roster',
-    body: 'Take turns selecting movies into category slots based on genre, decade, Blockbuster or Academy Award. Strategy counts — the movie you want might get snatched before your pick.',
+    body: 'Take turns picking movies into category slots by genre, decade, Blockbuster or Academy Award. Strategy counts: the movie you want might get snatched before your pick, so plan ahead.',
   },
   {
     title: 'See who wins',
-    body: "Movie Drafter automatically scores each roster using real data — box office, critic scores, IMDb ratings, and award wins. You can also put it to a vote to see if you and your friends agree with the scores! The player with the highest average score wins bragging rights. Until the next round.",
+    body: 'Movie Drafter scores each roster with real data: box office, critic scores, IMDb ratings and award wins. Or put it to a vote. The highest average wins bragging rights, until the next round.',
   },
 ];
 

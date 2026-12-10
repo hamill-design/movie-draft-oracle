@@ -31,7 +31,7 @@ const LeagueCreate = () => {
         className="min-h-screen flex items-center justify-center"
         style={{ background: MOVIE_DRAFTER_PURPLE_SHELL }}
       >
-        <div style={{ color: 'var(--Text-Primary, #FCFFFF)', fontSize: '20px' }}>Loading...</div>
+        <div style={{ color: 'var(--Text-Primary, #FCFFFF)', fontSize: '20px', fontFamily: 'Brockmann' }}>Loading...</div>
       </div>
     );
   }

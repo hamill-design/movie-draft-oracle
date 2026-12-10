@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type CSSProperties, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Clock, Trophy, Users } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -9,22 +9,35 @@ import { describeClockShort } from '@/config/publicPlay';
 import { cn, getCleanActorName } from '@/lib/utils';
 import { isUuid } from '@/utils/resolveDraftTitle';
 
+/** How long the grey placeholder cards wait for a slow database before giving way to the empty state. */
+const OPEN_GAMES_PATIENCE_MS = 6000;
+
 /** The games people can join right now. Refreshes itself while the page is open. */
 export function useOpenGames(limit = 6) {
   const [games, setGames] = useState<OpenGameRow[] | null>(null);
+  const inFlight = useRef(false);
 
   const load = useCallback(async () => {
+    inFlight.current = true;
+    // A slow database must not leave the cards pulsing for a minute: after a few seconds show the empty state
+    // (it still has the Quick Play button). The real list replaces it whenever it does arrive.
+    const giveUp = setTimeout(() => setGames((prev) => prev ?? []), OPEN_GAMES_PATIENCE_MS);
     try {
       setGames(await publicPlayApi.openGames(limit));
     } catch {
-      setGames([]); // not installed yet, or a hiccup: show the empty state rather than an error on the homepage
+      // Not installed yet, or a hiccup: keep what we already showed, or show the empty state rather than an error.
+      setGames((prev) => prev ?? []);
+    } finally {
+      clearTimeout(giveUp);
+      inFlight.current = false;
     }
   }, [limit]);
 
   useEffect(() => {
     void load();
     const id = setInterval(() => {
-      if (document.visibilityState === 'visible') void load();
+      // Skip a round while the last request is still waiting: a slow database shouldn't get a pile of repeats.
+      if (document.visibilityState === 'visible' && !inFlight.current) void load();
     }, 20000);
     return () => clearInterval(id);
   }, [load]);

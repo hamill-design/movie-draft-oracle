@@ -13,7 +13,9 @@ import { RotatingFilmographyPortrait } from '@/components/home/RotatingFilmograp
 import { RotatingYearDraftPortrait } from '@/components/home/RotatingYearDraftPortrait';
 
 const Home = () => {
-  const { loading } = useAuth();
+  // Only wait to find out whether they're signed in. Not for the guest session: that is a database write, and
+  // when the database is slow it used to hold the whole homepage (and Quick Play) on "Loading..." for 10+ seconds.
+  const { authLoading: loading } = useAuth();
   const location = useLocation();
 
   useEffect(() => {
@@ -30,7 +32,7 @@ const Home = () => {
   if (loading) {
     return (
       <div className="min-h-screen flex items-center justify-center" style={{ background: 'linear-gradient(140deg, #100029 16%, #160038 50%, #100029 83%)' }}>
-        <div style={{ color: 'var(--Text-Primary, #FCFFFF)', fontSize: '20px' }}>Loading...</div>
+        <div style={{ color: 'var(--Text-Primary, #FCFFFF)', fontSize: '20px', fontFamily: 'Brockmann' }}>Loading...</div>
       </div>
     );
   }

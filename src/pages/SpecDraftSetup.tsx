@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { Helmet } from 'react-helmet-async';
 import { socialShareImageMetaNodes } from '@/components/seo/SocialShareImageMeta';
 import { DraftPageHeader } from '@/components/DraftPageHeader';
@@ -275,16 +275,20 @@ const SpecDraftSetup = () => {
     setParticipants((prev) => prev.filter((p) => p.name === hostName || p.isAI || !remove.has(p.name.trim().toLowerCase())));
   };
 
-  // Automatically add host when switching to multiplayer mode
+  // Automatically add host when switching to multiplayer mode. The host's name can
+  // change while setting up (account email right after sign-in, then the profile
+  // name once it loads), so swap the old host row out instead of leaving it behind.
+  const lastHostName = useRef('');
   useEffect(() => {
+    const previousHost = lastHostName.current;
+    lastHostName.current = hostName;
     if (draftMode === 'multiplayer' && hostName) {
-      // Add host if not already in participants
-      if (!participants.some(p => p.name === hostName && !p.isAI)) {
-        setParticipants([{ name: hostName, isAI: false }, ...participants]);
-      }
+      setParticipants((prev) => {
+        const others = prev.filter((p) => p.isAI || (p.name !== hostName && p.name !== previousHost));
+        return [{ name: hostName, isAI: false }, ...others];
+      });
     } else if (draftMode === 'local') {
-      // Remove host when switching back to local mode
-      setParticipants(participants.filter(p => p.name !== hostName));
+      setParticipants((prev) => prev.filter((p) => p.name !== hostName && p.name !== previousHost));
     }
   }, [draftMode, hostName]);
 

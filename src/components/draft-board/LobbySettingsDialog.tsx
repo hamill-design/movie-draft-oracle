@@ -25,6 +25,17 @@ export interface LobbySettingsChange {
   clock?: number | null;
   rated?: boolean;
   categories?: string[];
+  /** New start time as an ISO string, or null to clear it. Only sent when the host changed it. */
+  scheduledStartAt?: string | null;
+}
+
+/** An ISO time as the "YYYY-MM-DDTHH:mm" text a datetime-local box wants, in the host's own time zone. */
+function toLocalInput(iso: string | null | undefined): string {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
 interface LobbySettingsDialogProps {
@@ -44,6 +55,9 @@ interface LobbySettingsDialogProps {
   option: string;
   /** People at the table now: how many movies each category needs. Replaced by the seat count while the host changes it. */
   playerCount: number;
+  /** Offer a start time (public tables that are not Quick Play). `scheduledStartAt` is the one set now, if any. */
+  allowSchedule?: boolean;
+  scheduledStartAt?: string | null;
   /** Saves the changes. Throw (with a message) to keep the window open and show it. */
   onSave: (change: LobbySettingsChange) => Promise<void>;
 }
@@ -57,7 +71,7 @@ const hint = 'm-0 font-brockmann text-xs text-[#BDC3C2]';
  * rated, and the categories. Each setting is only shown when it can be changed for this kind of draft.
  */
 export function LobbySettingsDialog({
-  open, onOpenChange, settings, seatRange, allowClock = true, allowNoClock, categoryOptions, theme, option, playerCount, onSave,
+  open, onOpenChange, settings, seatRange, allowClock = true, allowNoClock, categoryOptions, theme, option, playerCount, allowSchedule = false, scheduledStartAt = null, onSave,
 }: LobbySettingsDialogProps) {
   const [seats, setSeats] = useState<number | null>(settings.seats);
   const [clock, setClock] = useState<number | null>(settings.clock);
@@ -67,6 +81,7 @@ export function LobbySettingsDialog({
     defaultValues: { participants: [], categories: settings.categories },
   });
   const [countFor, setCountFor] = useState(seats ?? playerCount);
+  const [startAt, setStartAt] = useState(toLocalInput(scheduledStartAt));
   const [saving, setSaving] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
 
@@ -78,6 +93,7 @@ export function LobbySettingsDialog({
     setRated(settings.rated);
     categoryForm.reset({ participants: [], categories: settings.categories });
     setCountFor(settings.seats ?? playerCount);
+    setStartAt(toLocalInput(scheduledStartAt));
     setProblem(null);
   }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -108,6 +124,9 @@ export function LobbySettingsDialog({
       // Wild Card always goes last, as in a Quick Play lobby.
       const ordered = picked.includes('Wild Card') ? [...picked.filter((c) => c !== 'Wild Card'), 'Wild Card'] : picked;
       if (!sameList(ordered, settings.categories)) change.categories = ordered;
+    }
+    if (allowSchedule && startAt !== toLocalInput(scheduledStartAt)) {
+      change.scheduledStartAt = startAt ? new Date(startAt).toISOString() : null;
     }
     if (Object.keys(change).length === 0) {
       onOpenChange(false);
@@ -210,6 +229,31 @@ export function LobbySettingsDialog({
               ))}
             </div>
             <p className={hint}>Rated games count toward the leaderboard when 2 or more people play.</p>
+          </section>
+        )}
+
+        {allowSchedule && (
+          <section className="flex flex-col gap-2" aria-label="Start time">
+            <label htmlFor="settings-start" className={label}>Start time</label>
+            <div className="flex items-center gap-2">
+              <input
+                id="settings-start"
+                type="datetime-local"
+                value={startAt}
+                onChange={(e) => setStartAt(e.target.value)}
+                className="h-10 min-w-0 flex-1 rounded-[2px] border border-[#49474B] bg-[#1D1D1F] px-3 font-brockmann text-sm text-white"
+              />
+              {startAt && (
+                <button
+                  type="button"
+                  onClick={() => setStartAt('')}
+                  className="h-10 rounded-[2px] border border-[#49474B] bg-transparent px-3 font-brockmann text-sm font-semibold text-[#FCFFFF] transition-colors hover:bg-[#1D1D1F]"
+                >
+                  Clear
+                </button>
+              )}
+            </div>
+            <p className={hint}>Players are told when it changes. You still press Start yourself.</p>
           </section>
         )}
 
