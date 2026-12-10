@@ -3,6 +3,7 @@ import React from 'react';
 import { Calendar, Trophy, Users, User, Trash2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { DraftActorPortrait } from '@/components/DraftActorPortrait';
+import { bestPictureStill } from '@/data/bestPictureStills';
 import { cn, getCleanActorName } from '@/lib/utils';
 import { format } from 'date-fns';
 import type { LeagueDraftEntry } from '@/hooks/useLeagues';
@@ -87,6 +88,7 @@ export const LeagueDraftCard: React.FC<LeagueDraftCardProps> = ({
   const showYearPlaceholder =
     theme === 'year' || (!hasLinkedDraft && scheduleType === 'year');
   const actorNameForPortrait = getCleanActorName(entry.draft?.option ?? entry.theme ?? '');
+  const yearStill = showYearPlaceholder ? bestPictureStill(entry.draft?.option ?? entry.theme) : null;
 
   const title = headline ?? themeTitle(entry, specInfo);
 
@@ -126,6 +128,8 @@ export const LeagueDraftCard: React.FC<LeagueDraftCardProps> = ({
                 size="lg"
                 className="h-14 w-14 rounded-[4px] object-cover"
               />
+            ) : yearStill ? (
+              <img src={yearStill} alt="" className="h-14 w-14 rounded-[4px] object-cover" />
             ) : (
               <div className="flex h-14 w-14 items-center justify-center rounded-[4px] bg-greyscale-purp-800">
                 {showYearPlaceholder ? (

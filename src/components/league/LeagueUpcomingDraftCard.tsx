@@ -2,6 +2,7 @@ import React from 'react';
 import { Calendar, Trophy, User } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { DraftActorPortrait } from '@/components/DraftActorPortrait';
+import { bestPictureStill } from '@/data/bestPictureStills';
 import { getCleanActorName } from '@/lib/utils';
 import { format } from 'date-fns';
 import type { LeagueDraftEntry } from '@/hooks/useLeagues';
@@ -42,6 +43,7 @@ export const LeagueUpcomingDraftCard: React.FC<LeagueUpcomingDraftCardProps> = (
     : null;
   const categoriesCount = entry.categories?.length ?? 0;
   const draftType = entry.draft_type ?? '';
+  const yearStill = draftType === 'year' ? bestPictureStill(entry.draft?.option ?? entry.theme) : null;
 
   return (
     <div
@@ -69,6 +71,8 @@ export const LeagueUpcomingDraftCard: React.FC<LeagueUpcomingDraftCardProps> = (
                 size="lg"
                 className="h-14 w-14 rounded-[4px] object-cover"
               />
+            ) : yearStill ? (
+              <img src={yearStill} alt="" className="h-14 w-14 rounded-[4px] object-cover" />
             ) : (
               <div className="flex h-14 w-14 items-center justify-center rounded-[4px] bg-greyscale-purp-800">
                 {draftType === 'year' ? (

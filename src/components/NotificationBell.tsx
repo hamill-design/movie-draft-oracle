@@ -8,6 +8,7 @@ import { useToast } from '@/hooks/use-toast';
 import { supabase } from '@/integrations/supabase/client';
 import { DraftActorPortrait } from '@/components/DraftActorPortrait';
 import { resolveYearDraftIconSrc } from '@/lib/yearDraftIcon';
+import { bestPictureStill } from '@/data/bestPictureStills';
 import { cn, getCleanActorName } from '@/lib/utils';
 
 function useMaxWidth(maxWidth: number) {
@@ -124,6 +125,10 @@ function NotificationThumbnail({
     const displayLabel = option || label || notification.body || '';
 
     if (theme === 'year' || (!theme && resolveYearDraftIconSrc(displayLabel))) {
+      const still = bestPictureStill(theme === 'year' ? (option || label) : displayLabel, 'w300');
+      if (still) {
+        return <img src={still} alt="" className={cn(shell, 'rounded-[4px] object-cover')} />;
+      }
       const yearSrc = resolveYearDraftIconSrc(theme === 'year' ? (option || label) : displayLabel);
       if (yearSrc) {
         return (

@@ -5,6 +5,7 @@ import { usePeopleSearch } from '@/hooks/usePeopleSearch';
 import { cn, getCleanActorName } from '@/lib/utils';
 import { isUuid } from '@/utils/resolveDraftTitle';
 import { yearDraftImage } from '@/lib/yearDraftImages';
+import { bestPictureStill } from '@/data/bestPictureStills';
 
 const TMDB_PROFILE_BASE_URL = 'https://image.tmdb.org/t/p/w500';
 
@@ -66,7 +67,7 @@ interface DraftHeaderImageProps {
   className?: string;
 }
 
-/** 124px tile (72px on a phone): a person's portrait, a special draft's photo, or a quiet placeholder. */
+/** 124px tile (72px on a phone): a person's portrait, a year's Best Picture still, a special draft's photo, or a quiet placeholder. */
 export function DraftHeaderImage({ option, theme, imageUrl, className }: DraftHeaderImageProps) {
   const isPeople = theme === 'people';
   const actorName = isPeople ? getCleanActorName(option) : '';
@@ -101,11 +102,15 @@ export function DraftHeaderImage({ option, theme, imageUrl, className }: DraftHe
     ? people.find((p) => p.name.toLowerCase() === actorName.toLowerCase())
     : undefined;
 
+  // A year shows its Best Picture still. A year without one (no winner yet) keeps the year graphic.
+  const still = theme === 'year' ? bestPictureStill(option) : null;
+  const yearGraphic = theme === 'year' && !still ? yearDraftImage(option) : null;
+
   let src: string | null = null;
   if (imageUrl !== undefined) src = imageUrl;
   else if (isPeople) src = actor?.profile_path ? `${TMDB_PROFILE_BASE_URL}${actor.profile_path}` : null;
   else if (theme === 'spec-draft') src = specPhoto;
-  else if (theme === 'year') src = yearDraftImage(option);
+  else if (theme === 'year') src = still ?? yearGraphic;
 
   const initials = actorName
     .split(' ')
@@ -115,8 +120,8 @@ export function DraftHeaderImage({ option, theme, imageUrl, className }: DraftHe
     .slice(0, 2)
     .toUpperCase();
 
-  // A year's graphic stands on its own: no box, background or padding around it.
-  const bareYearImage = theme === 'year' && !!src;
+  // A year's graphic stands on its own: no box, background or padding around it. A still fills the tile.
+  const bareYearImage = !!yearGraphic && src === yearGraphic;
 
   return (
     <div
@@ -134,7 +139,7 @@ export function DraftHeaderImage({ option, theme, imageUrl, className }: DraftHe
       ) : (
         <Clapperboard className="h-8 w-8 text-greyscale-blue-300 sm:h-12 sm:w-12" />
       )}
-      {src ? <FadeImage key={src} src={src} contain={theme === 'year'} /> : null}
+      {src ? <FadeImage key={src} src={src} contain={bareYearImage} /> : null}
     </div>
   );
 }

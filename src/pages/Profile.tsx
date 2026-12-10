@@ -26,6 +26,7 @@ import { Settings } from 'lucide-react';
 import BannerAd from '@/components/ads/BannerAd';
 import InlineAd from '@/components/ads/InlineAd';
 import { DraftActorPortrait } from '@/components/DraftActorPortrait';
+import { bestPictureStill } from '@/data/bestPictureStills';
 import { TrophyIcon } from '@/components/icons';
 import { getCleanActorName, formatCategoryDisplayName } from '@/lib/utils';
 import {
@@ -441,6 +442,12 @@ const Profile = () => {
                     size="lg"
                     className="w-14 h-14 rounded-[4px] object-cover"
                   />
+                ) : draft.theme === 'year' && bestPictureStill(draft.option) ? (
+                  <img
+                    src={bestPictureStill(draft.option)!}
+                    alt=""
+                    className="w-14 h-14 rounded-[4px] object-cover"
+                  />
                 ) : (
                   <div className="w-14 h-14 bg-greyscale-purp-800 rounded-[4px] flex items-center justify-center">
                     {draft.theme === 'year' ? (
@@ -676,7 +683,7 @@ const Profile = () => {
   if (loading) {
     return (
       <div className="min-h-screen flex items-center justify-center" style={{background: 'linear-gradient(140deg, #100029 16%, #160038 50%, #100029 83%)'}}>
-        <div style={{color: 'var(--Text-Primary, #FCFFFF)', fontSize: '20px'}}>Loading...</div>
+        <div style={{color: 'var(--Text-Primary, #FCFFFF)', fontSize: '20px', fontFamily: 'Brockmann'}}>Loading...</div>
       </div>
     );
   }
