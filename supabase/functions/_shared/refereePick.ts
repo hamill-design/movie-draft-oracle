@@ -266,8 +266,19 @@ function specMovieToPoolMovie(row: SpecDraftMovieRow): PoolMovie {
 /** How many pages of a year's movies the referee asks for (20 per page; only the true-year films are kept). */
 export const YEAR_POOL_PAGES = 8;
 
+/**
+ * When a year's normal pool has been used up (a big table, or a year with few films), look this much deeper before
+ * giving up. It is slow (many pages), so it is only asked on that rare turn, never on a normal one.
+ */
+export const YEAR_POOL_PAGES_DEEP = 40;
+
 /** The pool that doesn't depend on which category is being filled. */
-export async function loadBasePool(source: PoolSource, theme: string, option: string): Promise<Pool> {
+export async function loadBasePool(
+  source: PoolSource,
+  theme: string,
+  option: string,
+  yearPages: number = YEAR_POOL_PAGES,
+): Promise<Pool> {
   if (theme === 'spec-draft' && option) {
     const rows = await source.specDraftMovies(option);
     const withCats = await source.specDraftMoviesWithCategories(option);
@@ -293,7 +304,7 @@ export async function loadBasePool(source: PoolSource, theme: string, option: st
   // whole draft stood still ("no_movie"). So: a year asks for its first YEAR_POOL_PAGES pages (about 60 real
   // films), and an actor asks for their whole filmography.
   const body = theme === 'year'
-    ? { category: 'year', searchQuery: cleanedOption, movieSearchQuery: '', fetchAll: true, maxPages: YEAR_POOL_PAGES }
+    ? { category: 'year', searchQuery: cleanedOption, movieSearchQuery: '', fetchAll: true, maxPages: yearPages }
     : isPeople
     ? { category: 'person', searchQuery: cleanedOption, movieSearchQuery: '', fetchAll: true }
     : { category: 'all', searchQuery: cleanedOption, fetchAll: true };
@@ -380,23 +391,31 @@ export async function selectAutoPick(
   const candidates = input.openCategories.length > 0 ? input.openCategories : input.categories;
   if (candidates.length === 0) return null;
 
-  const pool = await loadBasePool(source, input.theme, input.option);
+  const tryPool = async (pool: Pool): Promise<AutoPickResult | null> => {
+    for (const category of shuffled(candidates, rng)) {
+      const movies = await narrowForCategory(source, pool, input.theme, input.option, category);
+      const movie = chooseMovie(
+        {
+          movies,
+          alreadyPickedMovieIds: input.pickedMovieIds,
+          theme: input.theme,
+          option: input.option,
+          currentCategory: category,
+          allCategories: input.categories,
+          specCategoriesMap: pool.specCategoriesMap,
+        },
+        rng,
+      );
+      if (movie) return { category, movie: toPickRecord(movie) };
+    }
+    return null;
+  };
 
-  for (const category of shuffled(candidates, rng)) {
-    const movies = await narrowForCategory(source, pool, input.theme, input.option, category);
-    const movie = chooseMovie(
-      {
-        movies,
-        alreadyPickedMovieIds: input.pickedMovieIds,
-        theme: input.theme,
-        option: input.option,
-        currentCategory: category,
-        allCategories: input.categories,
-        specCategoriesMap: pool.specCategoriesMap,
-      },
-      rng,
-    );
-    if (movie) return { category, movie: toPickRecord(movie) };
-  }
-  return null;
+  const found = await tryPool(await loadBasePool(source, input.theme, input.option));
+  if (found || input.theme !== 'year') return found;
+
+  // A year's normal pool is used up (a big table, or a year with few films). Look much deeper before giving up:
+  // a turn nobody can resolve freezes the draft. (If this also comes up empty, the database makes the pick itself
+  // from films drafted before: see referee_rescue_stalled.)
+  return tryPool(await loadBasePool(source, input.theme, input.option, YEAR_POOL_PAGES_DEEP));
 }

@@ -469,7 +469,10 @@ describe('referee-tick edge function', () => {
       await expireClock(db, d.draftId);
       await call({ draftId: d.draftId }, asUser(d.players[0].userId));
       assert.equal((await getPicks(db, d.draftId)).length, 1, 'the next try asked again and found movies');
-      assert.equal(fetchMoviesCalls.length, 2);
+      // First turn: the normal lookup, then (a year found nothing) the deeper one, both empty. Second turn: one fresh
+      // lookup. Had the empty answer been remembered, the second turn would not have asked at all.
+      assert.equal(fetchMoviesCalls.length, 3);
+      assert.ok(fetchMoviesCalls[1].maxPages > fetchMoviesCalls[0].maxPages, 'the second lookup on an empty turn goes deeper');
     });
 
     test('completing the last pick marks the draft complete', async () => {

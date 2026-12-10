@@ -197,6 +197,40 @@ describe('selectAutoPick (the whole decision, with a fake data source)', () => {
     assert.equal(await selectAutoPick(smallSource, { theme: 'year', option: '2018', categories: cats, openCategories: cats, pickedMovieIds: stuck }, first), null);
   });
 
+  test('a year whose normal pool is used up searches much deeper before giving up, and only then', async () => {
+    const normal = Array.from({ length: 10 }, (_, i) => movie({ id: 1 + i, year: 2018, genre: 'Comedy' }));
+    const deeper = [...normal, ...Array.from({ length: 30 }, (_, i) => movie({ id: 100 + i, year: 2018, genre: 'Comedy' }))];
+    const asked = [];
+    const source = fakeSource({
+      fetchMovies: async (b) => { asked.push(b.maxPages); return { results: b.maxPages > 8 ? deeper : normal }; },
+    });
+    const input = (pickedMovieIds) => ({ theme: 'year', option: '2018', categories: ['Comedy'], openCategories: ['Comedy'], pickedMovieIds });
+
+    // Plenty left in the normal pool: one ordinary request, never the slow deep one.
+    await selectAutoPick(source, input([1, 2, 3]), first);
+    assert.deepEqual(asked, [8]);
+
+    // Every film in the normal pool is taken: it goes deeper and finds one.
+    asked.length = 0;
+    const r = await selectAutoPick(source, input(normal.map((m) => m.id)), first);
+    assert.ok(r, 'found a film in the deeper search');
+    assert.ok(r.movie.id >= 100 && r.movie.year === 2018);
+    assert.equal(asked.length, 2);
+    assert.equal(asked[0], 8);
+    assert.ok(asked[1] > 8, 'the second request asks for many more pages');
+
+    // Even the deeper pool is used up: null (the database rescue takes over from here).
+    assert.equal(await selectAutoPick(source, input(deeper.map((m) => m.id)), first), null);
+  });
+
+  test('only a year can search deeper: an actor\'s whole filmography is already the whole pool', async () => {
+    let calls = 0;
+    const source = fakeSource({ fetchMovies: async () => { calls++; return { results: [movie({ id: 1, genre: 'Comedy' })] }; } });
+    const r = await selectAutoPick(source, { theme: 'people', option: 'Tom Hanks', categories: ['Comedy'], openCategories: ['Comedy'], pickedMovieIds: [1] }, first);
+    assert.equal(r, null);
+    assert.equal(calls, 1, 'no second, deeper request');
+  });
+
   test('actor draft: asks for the whole filmography, not just the best-known 20', async () => {
     let body;
     const source = fakeSource({ fetchMovies: async (b) => { body = b; return { results: [movie({ id: 1, genre: 'Comedy' })] }; } });
