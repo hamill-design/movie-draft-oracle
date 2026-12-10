@@ -1,5 +1,5 @@
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import { Helmet } from 'react-helmet-async';
 import { socialShareImageMetaNodes } from '@/components/seo/SocialShareImageMeta';
 import { useNavigate } from 'react-router-dom';
@@ -19,6 +19,7 @@ import { SpecDraftCategoriesManager } from '@/components/admin/SpecDraftCategori
 import { useBlogPostsAdmin, BlogPost } from '@/hooks/useBlogPostsAdmin';
 import { BlogPostForm, BlogPostFormValues } from '@/components/admin/blog/BlogPostForm';
 import { BlogPostList } from '@/components/admin/blog/BlogPostList';
+import { ContentCadenceTimers } from '@/components/admin/ContentCadenceTimers';
 import { PublicPlayAdminSection } from '@/components/admin/PublicPlayAdminSection';
 import { OpenReportsBadge } from '@/components/admin/OpenReportsBadge';
 import { Loader2, ArrowLeft } from 'lucide-react';
@@ -69,6 +70,19 @@ const Admin = () => {
     updateBlogPost,
     deleteBlogPost,
   } = useBlogPostsAdmin();
+
+  const lastThemeDate = useMemo(() => {
+    const dates = specDrafts.map((d) => d.created_at).filter(Boolean);
+    return dates.length ? dates.reduce((max, d) => (d > max ? d : max)) : null;
+  }, [specDrafts]);
+
+  const lastBlogDate = useMemo(() => {
+    const dates = blogPosts
+      .filter((p) => p.status === 'published')
+      .map((p) => p.published_at ?? p.created_at)
+      .filter(Boolean);
+    return dates.length ? dates.reduce((max, d) => (d > max ? d : max)) : null;
+  }, [blogPosts]);
 
   useEffect(() => {
     if (!authLoading && !isAdmin) {
@@ -486,6 +500,7 @@ const Admin = () => {
                 <h1 className="text-greyscale-blue-100 text-2xl font-brockmann font-bold leading-8 tracking-wide m-0">
                   Admin
                 </h1>
+                <ContentCadenceTimers lastThemeDate={lastThemeDate} lastBlogDate={lastBlogDate} />
                 {/* Actor Spec Categories Section */}
                 {activeSection === 'actor-categories' && (
                   <div className="space-y-6">
