@@ -23,7 +23,8 @@ interface ChoiceProps {
   hint: string;
 }
 
-function Choice({ active, disabled, onClick, icon, title, hint }: ChoiceProps) {
+/** One option of a "Who can join?" pair (a radio styled as a card). Also used by the league screens. */
+export function Choice({ active, disabled, onClick, icon, title, hint }: ChoiceProps) {
   return (
     <button
       type="button"

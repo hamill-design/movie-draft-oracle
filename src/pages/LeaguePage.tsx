@@ -13,8 +13,11 @@ import { useToast } from '@/hooks/use-toast';
 import {
   useLeague, useLeagueMembers, useLeagueStandings, useLeagueSeasonStandings,
   useLeagueDrafts, useLeagueQuarters, useLeagueActions, usePendingLeagueInvites,
+  usePublicLeague, usePublicLeagueDrafts,
   type LeagueStanding, type LeagueDraftEntry,
 } from '@/hooks/useLeagues';
+import { useJoinPublicLeague } from '@/hooks/useJoinPublicLeague';
+import { ReportLeagueButton } from '@/components/league/ReportLeagueButton';
 import {
   type Quarter, getQuarter, currentQuarter, quarterId, parseQuarterId, quarterLabel, quartersEqual,
 } from '@/lib/seasons';
@@ -67,6 +70,25 @@ function upcomingScheduledHeadline(
 type MainTab = 'standings' | 'drafts' | 'messages';
 
 const MAIN_TABS: readonly MainTab[] = ['standings', 'drafts', 'messages'];
+
+const MAIN_TAB_LABELS: Record<MainTab, string> = { standings: 'Standings', drafts: 'Drafts', messages: 'Messages' };
+
+/** Where the draft stands on this page: a member's rows know it from the draft, a stranger's rows say it outright. */
+function draftKind(d: LeagueDraftEntry): 'scheduled' | 'active' | 'completed' | 'other' {
+  if (d.public_status) return d.public_status === 'in_progress' ? 'active' : d.public_status;
+  if (!d.draft_id) return d.scheduled_at ? 'scheduled' : 'other';
+  return d.draft?.is_complete ? 'completed' : 'active';
+}
+
+/** The "this league is now public" notice is dismissed per league, on this device. */
+const noticeKey = (leagueId: string | undefined) => `md-public-league-notice-dismissed:${leagueId ?? ''}`;
+function readNoticeDismissed(leagueId: string | undefined): boolean {
+  try {
+    return window.localStorage.getItem(noticeKey(leagueId)) === '1';
+  } catch {
+    return false;
+  }
+}
 
 function isMainTab(value: string | null): value is MainTab {
   return !!value && (MAIN_TABS as readonly string[]).includes(value);
@@ -198,15 +220,39 @@ const LeaguePage = () => {
 
   const { league, loading: leagueLoading } = useLeague(leagueId);
   const { members } = useLeagueMembers(leagueId);
-  const { drafts, loading: draftsLoading } = useLeagueDrafts(leagueId);
-  const { quarters, activeQuarter } = useLeagueQuarters(drafts);
-  const { removeScheduledDraft, acceptInvite, declineInvite } = useLeagueActions();
+  const { drafts: memberDrafts, loading: memberDraftsLoading } = useLeagueDrafts(leagueId);
+  const { info: publicInfo, loading: publicInfoLoading } = usePublicLeague(leagueId);
+  const { removeScheduledDraft, acceptInvite, declineInvite, removeMember } = useLeagueActions();
   const { invites: pendingInvites, loading: invitesLoading } = usePendingLeagueInvites();
 
-  const [mainTab, setMainTab] = useState<MainTab>(() => {
+  // Public leagues: anyone can read them. A visitor who is not a member gets a read-only view with a Join button.
+  const isPublic = league?.visibility === 'public';
+  const isMember = members.some((m) => m.user_id === user?.id) || !!publicInfo?.is_member;
+  const showPublicView = isPublic && !isMember;
+  const { drafts: strangerDrafts, loading: strangerDraftsLoading } = usePublicLeagueDrafts(leagueId, showPublicView);
+  const drafts = showPublicView ? strangerDrafts : memberDrafts;
+  const draftsLoading = showPublicView ? strangerDraftsLoading : memberDraftsLoading;
+  const { quarters, activeQuarter } = useLeagueQuarters(drafts);
+
+  const { join, busyId, prompt: joinPrompt } = useJoinPublicLeague(
+    `/league/${leagueId ?? ''}`,
+    // Reload so every membership-gated query (members, drafts, standings) re-fetches with the new access.
+    useCallback(() => window.location.reload(), []),
+  );
+  const [noticeDismissed, setNoticeDismissed] = useState(() => readNoticeDismissed(leagueId));
+  const [confirmLeave, setConfirmLeave] = useState(false);
+  const [leaving, setLeaving] = useState(false);
+  useEffect(() => {
+    setNoticeDismissed(readNoticeDismissed(leagueId));
+  }, [leagueId]);
+
+  const [mainTabState, setMainTab] = useState<MainTab>(() => {
     const initialTab = searchParams.get('tab');
     return isMainTab(initialTab) ? initialTab : 'standings';
   });
+  // Chat is off in public leagues, so there is no Messages tab (and a ?tab=messages link lands on Standings).
+  const visibleTabs = MAIN_TABS.filter((t) => !(isPublic && t === 'messages'));
+  const mainTab: MainTab = visibleTabs.includes(mainTabState) ? mainTabState : 'standings';
   const [selectedQuarterId, setSelectedQuarterId] = useState<string>(() => quarterId(currentQuarter()));
   const [showNewDraftFlow, setShowNewDraftFlow] = useState(false);
 
@@ -297,6 +343,10 @@ const LeaguePage = () => {
   const handleScheduledDraftClick = useCallback(
     (entry: LeagueDraftEntry) => {
       if (!entry.scheduled_at) return;
+      if (showPublicView) {
+        setDetailModalEntry(entry);
+        return;
+      }
       const msUntil = new Date(entry.scheduled_at).getTime() - Date.now();
       if (msUntil <= ONE_HOUR_MS) {
         if (isAdmin) {
@@ -312,7 +362,7 @@ const LeaguePage = () => {
         setDetailModalEntry(entry);
       }
     },
-    [isAdmin, handleOpenDraftRoom, toast],
+    [isAdmin, showPublicView, handleOpenDraftRoom, toast],
   );
 
   const draftInSelectedScope = useCallback(
@@ -328,15 +378,15 @@ const LeaguePage = () => {
   // Scheduled (upcoming) drafts are always shown regardless of quarter scope —
   // they're future placeholders shown in their own "Scheduled" section.
   const scheduled = useMemo(
-    () => drafts.filter(d => !d.draft_id && d.scheduled_at),
+    () => drafts.filter(d => draftKind(d) === 'scheduled'),
     [drafts],
   );
   const active = useMemo(
-    () => drafts.filter(d => d.draft_id && !d.draft?.is_complete).filter(draftInSelectedScope),
+    () => drafts.filter(d => draftKind(d) === 'active').filter(draftInSelectedScope),
     [drafts, draftInSelectedScope],
   );
   const completed = useMemo(
-    () => drafts.filter(d => d.draft_id && d.draft?.is_complete).filter(draftInSelectedScope),
+    () => drafts.filter(d => draftKind(d) === 'completed').filter(draftInSelectedScope),
     [drafts, draftInSelectedScope],
   );
 
@@ -465,7 +515,7 @@ const LeaguePage = () => {
     }
   }, [myInvite, inviteActionLoading, declineInvite, navigate, toast]);
 
-  if (leagueLoading || invitesLoading) {
+  if (leagueLoading || invitesLoading || publicInfoLoading) {
     return (
       <div
         className="flex min-h-screen items-center justify-center font-brockmann"
@@ -483,7 +533,9 @@ const LeaguePage = () => {
         style={{ background: MOVIE_DRAFTER_PURPLE_SHELL }}
       >
         <p className="m-0 text-sm text-greyscale-blue-200">League not found.</p>
-        <Button variant="outline" onClick={() => navigate('/profile')}>Back to profile</Button>
+        <Button variant="outline" onClick={() => navigate(user ? '/profile' : '/league')}>
+          {user ? 'Back to profile' : 'Back to leagues'}
+        </Button>
       </div>
     );
   }
@@ -491,7 +543,6 @@ const LeaguePage = () => {
   // ── Invite preview: the user has a pending invite to this league but
   // hasn't joined yet. Show Accept/Decline instead of the full dashboard
   // (most of which would be empty/inaccessible until they're a member).
-  const isMember = members.some(m => m.user_id === user?.id);
   if (myInvite && !isMember) {
     return (
       <>
@@ -574,6 +625,40 @@ const LeaguePage = () => {
     </Select>
   );
 
+  // ── Public league bits ────────────────────────────────────────────────────
+  const memberCap = publicInfo?.member_cap ?? league.member_cap ?? 50;
+  const myMembership = members.find((m) => m.user_id === user?.id);
+  // Members who were here before the league went public are told, and can leave.
+  const joinedBeforePublic =
+    !!myMembership && !!league.made_public_at && new Date(myMembership.joined_at) < new Date(league.made_public_at);
+  const showNowPublicNotice = isPublic && isMember && !isAdmin && joinedBeforePublic && !noticeDismissed;
+
+  const dismissNotice = () => {
+    try {
+      window.localStorage.setItem(noticeKey(leagueId), '1');
+    } catch {
+      // Private browsing: the notice just comes back next visit.
+    }
+    setNoticeDismissed(true);
+  };
+
+  const handleLeaveLeague = async () => {
+    if (!user || !leagueId || leaving) return;
+    setLeaving(true);
+    const ok = await removeMember(leagueId, user.id);
+    setLeaving(false);
+    setConfirmLeave(false);
+    if (ok) {
+      navigate('/league');
+    } else {
+      toast({ title: 'Could not leave the league', description: 'Something went wrong. Please try again.', variant: 'destructive' });
+    }
+  };
+
+  const joinBlockedReason = publicInfo?.blocked_me
+    ? "You can't join this league."
+    : null;
+
   return (
     <>
       <Helmet>
@@ -606,11 +691,55 @@ const LeaguePage = () => {
                 <h1 className="m-0 font-chaney text-[48px] font-normal leading-[50px] tracking-wide text-greyscale-blue-100">
                   {league.name}
                 </h1>
-                <p className="m-0 text-xl font-medium leading-7 text-greyscale-blue-100">
-                  {members.length} {members.length === 1 ? 'member' : 'members'} · {drafts.length}{' '}
-                  {drafts.length === 1 ? 'draft' : 'drafts'}
-                </p>
+                {isPublic && (
+                  // Under the title on a phone (the trophy sits top-left there), above it from tablet up.
+                  <p className="m-0 text-xs font-semibold uppercase tracking-[0.2em] text-brand-primary md:order-first">
+                    Public league
+                  </p>
+                )}
+                {showPublicView && publicInfo ? (
+                  <div className="flex flex-col gap-1">
+                    <p className="m-0 text-xl font-medium leading-7 text-greyscale-blue-100">
+                      {publicInfo.member_count} of {publicInfo.member_cap} members · {publicInfo.drafts_played}{' '}
+                      {publicInfo.drafts_played === 1 ? 'draft' : 'drafts'} played
+                    </p>
+                    {publicInfo.admin_name && (
+                      <p className="m-0 text-sm font-normal leading-5 text-[#BDC3C2]">Run by {publicInfo.admin_name}</p>
+                    )}
+                  </div>
+                ) : (
+                  <p className="m-0 text-xl font-medium leading-7 text-greyscale-blue-100">
+                    {isPublic ? `${members.length} of ${memberCap} members` : `${members.length} ${members.length === 1 ? 'member' : 'members'}`}
+                    {' · '}
+                    {drafts.length} {drafts.length === 1 ? 'draft' : 'drafts'}
+                  </p>
+                )}
               </div>
+              {showPublicView && (
+                <div className="flex shrink-0 flex-col items-end gap-2 self-end md:self-auto">
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => join(leagueId!)}
+                      disabled={busyId !== null || !!joinBlockedReason || !!publicInfo?.is_full}
+                      className="inline-flex h-12 items-center justify-center rounded-[2px] bg-[#7142FF] px-6 text-center font-brockmann text-base font-semibold leading-6 tracking-[0.32px] text-[#FCFFFF] transition-colors hover:bg-[#5e32e0] disabled:pointer-events-none disabled:opacity-50"
+                    >
+                      {busyId !== null ? 'Joining…' : publicInfo?.is_full ? 'League Full' : 'Join League'}
+                    </button>
+                    {user && !isAdmin && (
+                      <ReportLeagueButton leagueName={league.name} adminId={league.admin_id} />
+                    )}
+                  </div>
+                  {joinBlockedReason && (
+                    <p className="m-0 max-w-[260px] text-right text-xs leading-4 text-[#BDC3C2]">{joinBlockedReason}</p>
+                  )}
+                </div>
+              )}
+              {isPublic && isMember && !isAdmin && (
+                <div className="flex shrink-0 items-center gap-2 self-end md:self-auto">
+                  <ReportLeagueButton leagueName={league.name} adminId={league.admin_id} />
+                </div>
+              )}
               {isAdmin && (
                 <button
                   type="button"
@@ -626,6 +755,37 @@ const LeaguePage = () => {
             </div>
           </div>
 
+          {showNowPublicNotice && (
+            <div
+              role="status"
+              className="flex w-full flex-col gap-4 rounded-card bg-[#160038] p-5 sm:flex-row sm:items-center sm:justify-between"
+              style={{ outline: '1px solid #907AFF', outlineOffset: '-1px' }}
+            >
+              <div className="flex min-w-0 flex-col gap-1">
+                <p className="m-0 text-base font-semibold leading-6 text-greyscale-blue-100">This league is now public</p>
+                <p className="m-0 text-sm font-normal leading-5 text-[#BDC3C2]">
+                  Your name and photo are visible to everyone. Emails never are.
+                </p>
+              </div>
+              <div className="flex shrink-0 flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setConfirmLeave(true)}
+                  className="inline-flex items-center justify-center rounded-[2px] bg-[#1D1D1F] px-4 py-2 text-sm font-medium leading-5 text-greyscale-blue-100 outline outline-1 -outline-offset-1 outline-[#666469] transition-colors hover:bg-[#252528]"
+                >
+                  Leave league
+                </button>
+                <button
+                  type="button"
+                  onClick={dismissNotice}
+                  className="inline-flex items-center justify-center rounded-[2px] px-4 py-2 text-sm font-medium leading-5 text-[#BDC3C2] transition-colors hover:text-greyscale-blue-100"
+                >
+                  Dismiss
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* Pill tabs + draft actions */}
           <div className="flex w-full flex-col gap-4 md:flex-row md:flex-wrap md:items-center md:justify-between">
             <div
@@ -633,11 +793,7 @@ const LeaguePage = () => {
               aria-label="League sections"
               className="flex h-auto w-full min-w-0 items-start justify-start gap-px overflow-hidden rounded-full border border-solid border-[var(--Item-Stroke,#49474B)] bg-[var(--Item-Stroke,#49474B)] p-0 shadow-none md:w-fit"
             >
-              {([
-                ['standings', 'Standings'],
-                ['drafts', 'Drafts'],
-                ['messages', 'Messages'],
-              ] as const).map(([key, label]) => (
+              {visibleTabs.map((key) => (
                 <button
                   key={key}
                   id={`league-tab-${key}`}
@@ -653,7 +809,7 @@ const LeaguePage = () => {
                       : 'bg-[var(--UI-Primary,#1D1D1F)] text-[var(--Text-Primary,#FCFFFF)]',
                   )}
                 >
-                  {label}
+                  {MAIN_TAB_LABELS[key]}
                 </button>
               ))}
             </div>
@@ -669,52 +825,59 @@ const LeaguePage = () => {
                   Schedule Draft
                 </button>
               )}
-              <button
-                type="button"
-                aria-pressed={showNewDraftFlow}
-                onClick={() => setShowNewDraftFlow((v) => !v)}
-                className={cn(
-                  'inline-flex items-center justify-center gap-2 rounded-[2px] px-6 py-3 text-center text-base font-semibold leading-6 tracking-[0.32px] transition-colors font-brockmann',
-                  showNewDraftFlow
-                    ? 'bg-[#2B2510] text-[#FFD60A]'
-                    : 'bg-[#FFD60A] text-[#2B2D2D] hover:bg-[#e6c109]',
-                )}
-              >
-                Start New Draft
-              </button>
+              {!isPublic && (
+                <button
+                  type="button"
+                  aria-pressed={showNewDraftFlow}
+                  onClick={() => setShowNewDraftFlow((v) => !v)}
+                  className={cn(
+                    'inline-flex items-center justify-center gap-2 rounded-[2px] px-6 py-3 text-center text-base font-semibold leading-6 tracking-[0.32px] transition-colors font-brockmann',
+                    showNewDraftFlow
+                      ? 'bg-[#2B2510] text-[#FFD60A]'
+                      : 'bg-[#FFD60A] text-[#2B2D2D] hover:bg-[#e6c109]',
+                  )}
+                >
+                  Start New Draft
+                </button>
+              )}
             </div>
           </div>
 
-          {/*
-            Stays mounted (not conditionally rendered) so the Special Drafts fetch
-            happens once up front and doesn't re-flicker every time this is reopened.
-            The grid-template-rows 0fr→1fr transition animates height without knowing
-            the content's size ahead of time — the overflow-hidden clip doubles as the
-            "mask" sliding down to reveal the panel as it expands.
-          */}
-          <div
-            className={cn(
-              'grid w-full transition-[grid-template-rows] duration-700 ease-[cubic-bezier(0.16,1,0.3,1)]',
-              showNewDraftFlow ? 'grid-rows-[1fr]' : 'grid-rows-[0fr]',
-            )}
-          >
-            <div className="overflow-hidden min-h-0" aria-hidden={!showNewDraftFlow} inert={!showNewDraftFlow}>
+          {/* Public leagues have no "Start New Draft": the admin schedules drafts from the settings. */}
+          {!isPublic && (
+            <>
+              {/*
+                Stays mounted (not conditionally rendered) so the Special Drafts fetch
+                happens once up front and doesn't re-flicker every time this is reopened.
+                The grid-template-rows 0fr→1fr transition animates height without knowing
+                the content's size ahead of time — the overflow-hidden clip doubles as the
+                "mask" sliding down to reveal the panel as it expands.
+              */}
               <div
                 className={cn(
-                  'flex w-full flex-col gap-4 transition-all duration-500 ease-[cubic-bezier(0.16,1,0.3,1)]',
-                  showNewDraftFlow ? 'opacity-100 translate-y-0' : 'opacity-0 -translate-y-2',
+                  'grid w-full transition-[grid-template-rows] duration-700 ease-[cubic-bezier(0.16,1,0.3,1)]',
+                  showNewDraftFlow ? 'grid-rows-[1fr]' : 'grid-rows-[0fr]',
                 )}
               >
-                <HomeDraftSection
-                  key={leagueId}
-                  leagueId={leagueId}
-                  showJoinDraft={false}
-                  className="w-full max-w-[1400px] mx-auto px-0 pb-8 pt-0"
-                  innerClassName="max-w-[1400px] mx-auto w-full space-y-8"
-                />
+                <div className="overflow-hidden min-h-0" aria-hidden={!showNewDraftFlow} inert={!showNewDraftFlow}>
+                  <div
+                    className={cn(
+                      'flex w-full flex-col gap-4 transition-all duration-500 ease-[cubic-bezier(0.16,1,0.3,1)]',
+                      showNewDraftFlow ? 'opacity-100 translate-y-0' : 'opacity-0 -translate-y-2',
+                    )}
+                  >
+                    <HomeDraftSection
+                      key={leagueId}
+                      leagueId={leagueId}
+                      showJoinDraft={false}
+                      className="w-full max-w-[1400px] mx-auto px-0 pb-8 pt-0"
+                      innerClassName="max-w-[1400px] mx-auto w-full space-y-8"
+                    />
+                  </div>
+                </div>
               </div>
-            </div>
-          </div>
+            </>
+          )}
 
           {/* Tab bodies */}
           {mainTab === 'standings' && (
@@ -777,7 +940,7 @@ const LeaguePage = () => {
                     <p className="m-0 text-sm text-greyscale-blue-300 font-brockmann">No drafts yet.</p>
                     {isAdmin && (
                       <p className="m-0 text-xs text-greyscale-blue-400 font-brockmann">
-                        {'Click Start New Draft below or schedule one in settings.'}
+                        {isPublic ? 'Use Schedule Draft to set one up.' : 'Click Start New Draft below or schedule one in settings.'}
                       </p>
                     )}
                   </div>
@@ -832,7 +995,7 @@ const LeaguePage = () => {
                       In progress
                     </p>
                     {active.map(entry => {
-                      const id = entry.draft_id!;
+                      const id = entry.draft_id ?? '';
                       const m = draftPickData?.metrics[id];
                       const participants = draftPickData?.participants ?? [];
                       const placement =
@@ -869,7 +1032,8 @@ const LeaguePage = () => {
                           isMultiplayer={entry.draft ? !!entry.draft.is_multiplayer : !!entry.is_multiplayer}
                           placementRank={placement}
                           leaguePointsEarned={null}
-                          viewLabel={viewerHasJoined ? 'Continue Draft' : 'Join Draft'}
+                          viewLabel={showPublicView ? 'In progress' : viewerHasJoined ? 'Continue Draft' : 'Join Draft'}
+                          viewDisabled={showPublicView}
                           onView={() => handleViewLeagueDraft(entry)}
                           onDelete={isAdmin ? () => setEntryToDelete(entry) : undefined}
                         />
@@ -922,7 +1086,7 @@ const LeaguePage = () => {
             </div>
           )}
 
-          {mainTab === 'messages' && (
+          {mainTab === 'messages' && !isPublic && (
             <div className="w-full max-w-[768px] self-center">
               <LeagueMessageBoard leagueId={leagueId!} isAdmin={isAdmin} layout="dashboard" />
             </div>
@@ -930,6 +1094,36 @@ const LeaguePage = () => {
 
         </div>
       </div>
+
+      {joinPrompt}
+
+      {/* Leave a league that has just gone public */}
+      <AlertDialog open={confirmLeave} onOpenChange={(open) => { if (!leaving) setConfirmLeave(open); }}>
+        <AlertDialogContent className="font-brockmann bg-[#0E0E0F] border border-[#49474B]">
+          <AlertDialogHeader>
+            <AlertDialogTitle className="text-greyscale-blue-100">Leave this league?</AlertDialogTitle>
+            <AlertDialogDescription className="text-greyscale-blue-400">
+              You will no longer appear in its standings. Because the league is public you can join again later with
+              the Join button.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel
+              className="rounded-[2px] border-[#49474B] bg-transparent text-greyscale-blue-300 hover:bg-[#1D1D1F] hover:text-greyscale-blue-100"
+              disabled={leaving}
+            >
+              Stay
+            </AlertDialogCancel>
+            <AlertDialogAction
+              onClick={(e) => { e.preventDefault(); void handleLeaveLeague(); }}
+              disabled={leaving}
+              className="rounded-[2px] bg-red-600 text-white hover:bg-red-700 disabled:opacity-60"
+            >
+              {leaving ? 'Leaving…' : 'Leave league'}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
       {/* Scheduled draft detail modal (>1 hour before draft) */}
       <ScheduledDraftDetailModal

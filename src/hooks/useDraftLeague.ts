@@ -25,8 +25,9 @@ export function useDraftLeague(draftId?: string | null, enabled = true) {
         const { data: link } = await supabase.from('league_drafts').select('league_id').eq('draft_id', draftId).maybeSingle();
         const leagueId = (link as { league_id?: string } | null)?.league_id;
         if (!leagueId || cancelled) return;
-        const { data: row } = await supabase.from('leagues').select('id, name').eq('id', leagueId).maybeSingle();
-        if (!cancelled && row) setLeague({ id: (row as any).id, name: (row as any).name });
+        const { data: row } = await supabase.from('leagues').select('id, name, visibility').eq('id', leagueId).maybeSingle();
+        // A public league never shows emails, so there is nobody here to offer by email: no league section.
+        if (!cancelled && row && (row as any).visibility !== 'public') setLeague({ id: (row as any).id, name: (row as any).name });
       } catch {
         // No league (or none we can read): the invite window just has no league section.
       }

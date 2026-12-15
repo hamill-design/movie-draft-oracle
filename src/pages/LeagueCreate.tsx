@@ -1,9 +1,12 @@
 import React, { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Helmet } from 'react-helmet-async';
-import { Mail, Tag, X } from 'lucide-react';
+import { Globe, Lock, Mail, Tag, X } from 'lucide-react';
 import { useAuth } from '@/contexts/AuthContext';
-import { useLeagueActions } from '@/hooks/useLeagues';
+import { useLeagueActions, type LeagueVisibility } from '@/hooks/useLeagues';
+import { Choice } from '@/components/play/OpenGameChoice';
+import { PublicNameForm } from '@/components/play/PublicNameForm';
+import { refreshPublicPlayAccess, usePublicPlayAccess } from '@/hooks/usePublicPlayAvailable';
 import { useToast } from '@/hooks/use-toast';
 import { MOVIE_DRAFTER_PURPLE_SHELL } from '@/lib/pageGradients';
 import { supabase } from '@/integrations/supabase/client';
@@ -12,12 +15,14 @@ import leagueTrophyIllustration from '@/assets/illustrations/illus/league-trophy
 const LeagueCreate = () => {
   const navigate = useNavigate();
   const { user, loading } = useAuth();
-  const { createLeague } = useLeagueActions();
+  const { createLeague, setLeagueVisibility } = useLeagueActions();
+  const access = usePublicPlayAccess();
   const { toast } = useToast();
   const [name, setName] = useState('');
   const [emailInput, setEmailInput] = useState('');
   const [emailList, setEmailList] = useState<string[]>([]);
   const [submitting, setSubmitting] = useState(false);
+  const [visibility, setVisibility] = useState<LeagueVisibility>('private');
 
   useEffect(() => {
     if (!loading && !user) {
@@ -95,6 +100,20 @@ const LeagueCreate = () => {
       return;
     }
 
+    // A new league always starts private; publishing is a second step so the database can check the name.
+    let publishFailed = false;
+    if (visibility === 'public') {
+      const published = await setLeagueVisibility(league.id, 'public');
+      if (!published.ok) {
+        publishFailed = true;
+        toast({
+          title: 'League created, but it is still private',
+          description: published.error,
+          variant: 'destructive',
+        });
+      }
+    }
+
     if (emailList.length > 0) {
       try {
         await sendInvitesForLeague(league.id, league.name, emailList);
@@ -108,8 +127,12 @@ const LeagueCreate = () => {
     }
 
     setSubmitting(false);
-    navigate(`/league/${league.id}`);
+    // If it could not be made public, land on the settings (where the switch is) so it can be fixed and tried again.
+    navigate(publishFailed ? `/league/${league.id}/settings` : `/league/${league.id}`);
   };
+
+  // Public needs a public name (the one strangers see). Until the database says there is none, don't block.
+  const needsPublicName = visibility === 'public' && access.ready && !access.hasName;
 
   const inputShell =
     'w-full rounded-[2px] bg-[#1D1D1F] px-4 py-3 text-sm font-brockmann font-medium leading-5 outline outline-1 -outline-offset-1 placeholder:text-[#BDC3C2]';
@@ -180,6 +203,55 @@ const LeagueCreate = () => {
                   />
                 </label>
               </div>
+            </div>
+
+            {/* Who can join */}
+            <div
+              className="flex w-full flex-col items-start gap-6 self-stretch rounded-card p-6"
+              style={{
+                background: 'var(--Section-Container, #0E0E0F)',
+                boxShadow: 'var(--shadow-card-glow)',
+              }}
+            >
+              <div className="inline-flex w-full items-center gap-2 self-stretch">
+                <span className="inline-flex size-6 shrink-0 items-center justify-center p-0.5">
+                  <Globe className="size-5 text-[#907AFF]" strokeWidth={2} aria-hidden />
+                </span>
+                <span id="league-who-can-join" className="flex-1 text-xl font-medium leading-7 text-greyscale-blue-100">
+                  Who can join?
+                </span>
+              </div>
+              <div
+                role="radiogroup"
+                aria-labelledby="league-who-can-join"
+                className="flex w-full flex-col gap-3 self-stretch sm:flex-row"
+              >
+                <Choice
+                  active={visibility === 'private'}
+                  onClick={() => setVisibility('private')}
+                  icon={<Lock className="h-5 w-5" aria-hidden />}
+                  title="Private"
+                  hint="Only people you invite can see or join this league."
+                />
+                <Choice
+                  active={visibility === 'public'}
+                  onClick={() => setVisibility('public')}
+                  icon={<Globe className="h-5 w-5" aria-hidden />}
+                  title="Public"
+                  hint="Anyone signed in can find and join. Names and photos show, emails never do."
+                />
+              </div>
+              {needsPublicName && (
+                <div className="w-full self-stretch">
+                  <PublicNameForm reason={access.nameReason} onSaved={refreshPublicPlayAccess} />
+                </div>
+              )}
+              {visibility === 'public' && !needsPublicName && (
+                <p className="m-0 text-sm font-normal leading-5 text-[#BDC3C2]">
+                  Your public name and photo show on the league. You can switch it back to private in the league
+                  settings whenever you like; nobody is removed.
+                </p>
+              )}
             </div>
 
             {/* Invite members card */}
@@ -259,7 +331,7 @@ const LeagueCreate = () => {
             <div className="flex w-full flex-col items-center self-stretch">
               <button
                 type="submit"
-                disabled={!name.trim() || submitting}
+                disabled={!name.trim() || submitting || needsPublicName}
                 className="inline-flex items-center justify-center rounded-[2px] bg-[#FFD60A] px-6 py-3 text-center text-base font-semibold leading-6 tracking-[0.32px] text-[#2B2D2D] transition-colors hover:bg-[#e6c109] disabled:pointer-events-none disabled:opacity-50"
               >
                 {submitting ? 'Creating…' : 'Create League'}

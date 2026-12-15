@@ -103,7 +103,7 @@ export const HostIdentity: React.FC<{ name: string; email?: string | null; avata
 
 /** Toggle + league picker shown at the top of the draft setup pages. */
 export const LeagueToggleCard: React.FC<{ setup: LeagueSetup }> = ({ setup }) => {
-  const { leagues, leaguesLoading, enabled, setEnabled, leagueId, setLeagueId, league } = setup;
+  const { leagues, hasPublicLeagues, leaguesLoading, enabled, setEnabled, leagueId, setLeagueId, league } = setup;
 
   if (leaguesLoading || leagues.length === 0) return null;
 
@@ -172,6 +172,12 @@ export const LeagueToggleCard: React.FC<{ setup: LeagueSetup }> = ({ setup }) =>
           <p className="text-greyscale-blue-400 text-xs leading-5 m-0">
             League drafts are online multiplayer, so each player&apos;s account can earn league points.
           </p>
+          {hasPublicLeagues && (
+            <p className="text-greyscale-blue-400 text-xs leading-5 m-0">
+              Public leagues aren&apos;t listed here. Only the league admin can add drafts to a public league, from
+              the league&apos;s Schedule Draft page.
+            </p>
+          )}
         </>
       )}
     </div>

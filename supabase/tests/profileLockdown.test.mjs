@@ -501,7 +501,9 @@ describe('the apps do not read other people\'s profiles from the table', () => {
   });
 
   test('the website and mobile copies of the league hooks stay identical apart from their imports', () => {
-    const strip = (t) => t.split('\n').filter((l) => !/^import .* from /.test(l)).join('\n');
+    // The phone wraps each realtime channel name in uniqueChannel(...); that and the import lines are the only differences.
+    const strip = (t) =>
+      t.split('\n').filter((l) => !/^import .* from /.test(l)).join('\n').replace(/uniqueChannel\((`[^`]*`)\)/g, '$1');
     assert.equal(strip(readFileSync(join(root, 'src/hooks/useLeagues.ts'), 'utf8')), strip(readFileSync(join(root, 'mobile/hooks/useLeagues.ts'), 'utf8')));
   });
 });
