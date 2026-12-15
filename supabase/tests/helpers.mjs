@@ -450,3 +450,177 @@ export const rpcJson = async (db, fn, ...args) => {
 };
 
 export const inHours = (h) => new Date(Date.now() + h * 3600 * 1000).toISOString();
+
+// ── Leagues (public leagues tests) ─────────────────────────────────────────────────────────────────────────────
+
+/** Cut `sql` from the first `startMarker` up to and including the first `endMarker` after it. */
+export function sliceBetween(sql, startMarker, endMarker) {
+  const start = sql.indexOf(startMarker);
+  if (start === -1) throw new Error(`marker not found: ${startMarker}`);
+  const end = sql.indexOf(endMarker, start);
+  if (end === -1) throw new Error(`end marker not found after: ${startMarker}`);
+  return sql.slice(start, end + endMarker.length);
+}
+
+// The league tables as they are live (columns from the migrations up to 20261123), then the live rules.
+const LEAGUE_TABLES = `
+  CREATE TYPE public.league_member_role AS ENUM ('admin', 'member');
+  CREATE TYPE public.league_invite_status AS ENUM ('pending', 'accepted', 'declined', 'expired');
+
+  CREATE TABLE public.leagues (
+    id uuid NOT NULL DEFAULT gen_random_uuid() PRIMARY KEY,
+    name text NOT NULL,
+    slug text NOT NULL UNIQUE DEFAULT gen_random_uuid()::text,
+    admin_id uuid NOT NULL REFERENCES auth.users(id) ON DELETE RESTRICT,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    updated_at timestamptz NOT NULL DEFAULT now()
+  );
+  CREATE TABLE public.league_members (
+    id uuid NOT NULL DEFAULT gen_random_uuid() PRIMARY KEY,
+    league_id uuid NOT NULL REFERENCES public.leagues(id) ON DELETE CASCADE,
+    user_id uuid NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+    role public.league_member_role NOT NULL DEFAULT 'member',
+    joined_at timestamptz NOT NULL DEFAULT now(),
+    UNIQUE (league_id, user_id)
+  );
+  -- (a stub: the quarterly-seasons migration drops this table and drafts.season_id, so both must exist for it to run)
+  CREATE TABLE public.league_seasons (id uuid PRIMARY KEY DEFAULT gen_random_uuid());
+  CREATE TABLE public.league_drafts (
+    id uuid NOT NULL DEFAULT gen_random_uuid() PRIMARY KEY,
+    league_id uuid NOT NULL REFERENCES public.leagues(id) ON DELETE CASCADE,
+    draft_id uuid REFERENCES public.drafts(id) ON DELETE CASCADE,
+    added_at timestamptz NOT NULL DEFAULT now(),
+    season_id uuid REFERENCES public.league_seasons(id) ON DELETE SET NULL,
+    scheduled_at timestamptz,
+    draft_type text,
+    notes text,
+    theme text,
+    categories text[] NOT NULL DEFAULT '{}',
+    is_multiplayer boolean NOT NULL DEFAULT false,
+    player_ids uuid[] NOT NULL DEFAULT ARRAY[]::uuid[],
+    UNIQUE (league_id, draft_id)
+  );
+  CREATE TABLE public.league_messages (
+    id uuid NOT NULL DEFAULT gen_random_uuid() PRIMARY KEY,
+    league_id uuid NOT NULL REFERENCES public.leagues(id) ON DELETE CASCADE,
+    user_id uuid NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+    parent_id uuid REFERENCES public.league_messages(id) ON DELETE CASCADE,
+    content text NOT NULL CHECK (char_length(content) BETWEEN 1 AND 2000),
+    created_at timestamptz NOT NULL DEFAULT now(),
+    updated_at timestamptz NOT NULL DEFAULT now()
+  );
+  CREATE TABLE public.league_invites (
+    id uuid NOT NULL DEFAULT gen_random_uuid() PRIMARY KEY,
+    league_id uuid NOT NULL REFERENCES public.leagues(id) ON DELETE CASCADE,
+    invited_by uuid NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+    invited_email text,
+    token uuid DEFAULT gen_random_uuid(),
+    invited_user_id uuid REFERENCES auth.users(id) ON DELETE CASCADE,
+    status public.league_invite_status NOT NULL DEFAULT 'pending',
+    expires_at timestamptz NOT NULL DEFAULT (now() + interval '7 days'),
+    created_at timestamptz NOT NULL DEFAULT now(),
+    CONSTRAINT invite_has_target CHECK (invited_email IS NOT NULL OR invited_user_id IS NOT NULL),
+    UNIQUE (league_id, invited_email),
+    UNIQUE (league_id, invited_user_id)
+  );
+`;
+
+// The rules the live database has on these tables, by their live names (read from the migrations, and from the live
+// policy list for profiles and league_members).
+const LEAGUE_RULES = `
+  ALTER TABLE public.profiles ENABLE ROW LEVEL SECURITY;
+  CREATE POLICY "Authenticated users can view any profile" ON public.profiles FOR SELECT TO authenticated USING (true);
+  CREATE POLICY "Users can insert their own profile" ON public.profiles FOR INSERT WITH CHECK (auth.uid() = id);
+  CREATE POLICY "Users can update their own profile" ON public.profiles FOR UPDATE USING (auth.uid() = id);
+  CREATE POLICY "Users can view their own profile" ON public.profiles FOR SELECT USING (auth.uid() = id);
+
+  ALTER TABLE public.leagues ENABLE ROW LEVEL SECURITY;
+  CREATE POLICY "League members can view their leagues" ON public.leagues FOR SELECT USING (public.is_league_member(id));
+  CREATE POLICY "League admin can view leagues they created" ON public.leagues FOR SELECT USING (admin_id = auth.uid());
+  CREATE POLICY "Invited users can preview the league" ON public.leagues FOR SELECT USING (
+    EXISTS (SELECT 1 FROM public.league_invites li WHERE li.league_id = leagues.id AND li.invited_user_id = auth.uid()
+            AND li.status = 'pending' AND li.expires_at > now()));
+  CREATE POLICY "Authenticated users can create leagues" ON public.leagues FOR INSERT WITH CHECK (auth.uid() = admin_id);
+  CREATE POLICY "League admin can update their league" ON public.leagues FOR UPDATE USING (admin_id = auth.uid());
+  CREATE POLICY "League admin can delete their league" ON public.leagues FOR DELETE USING (admin_id = auth.uid());
+
+  ALTER TABLE public.league_members ENABLE ROW LEVEL SECURITY;
+  CREATE POLICY "League members can view other members" ON public.league_members FOR SELECT USING (public.is_league_member(league_id));
+  CREATE POLICY "League creators can add themselves as first member" ON public.league_members FOR INSERT TO authenticated
+    WITH CHECK (user_id = auth.uid() AND EXISTS (SELECT 1 FROM public.leagues l WHERE l.id = league_members.league_id AND l.admin_id = auth.uid()));
+  CREATE POLICY "League admin can update member roles" ON public.league_members FOR UPDATE USING (
+    EXISTS (SELECT 1 FROM public.leagues WHERE id = league_members.league_id AND admin_id = auth.uid()));
+  CREATE POLICY "League admin can remove members" ON public.league_members FOR DELETE USING (
+    user_id = auth.uid() OR EXISTS (SELECT 1 FROM public.leagues WHERE id = league_members.league_id AND admin_id = auth.uid()));
+
+  ALTER TABLE public.league_drafts ENABLE ROW LEVEL SECURITY;
+  CREATE POLICY "League members can view league drafts" ON public.league_drafts FOR SELECT USING (public.is_league_member(league_id));
+  CREATE POLICY "League admin can manage league drafts" ON public.league_drafts FOR INSERT WITH CHECK (
+    EXISTS (SELECT 1 FROM public.leagues WHERE id = league_id AND admin_id = auth.uid()));
+  CREATE POLICY "Draft owner can add their draft to a league they belong to" ON public.league_drafts FOR INSERT WITH CHECK (
+    EXISTS (SELECT 1 FROM public.drafts WHERE id = draft_id AND user_id = auth.uid())
+    AND EXISTS (SELECT 1 FROM public.league_members WHERE league_id = league_drafts.league_id AND user_id = auth.uid()));
+  CREATE POLICY "League admin can remove league drafts" ON public.league_drafts FOR DELETE USING (
+    EXISTS (SELECT 1 FROM public.leagues WHERE id = league_drafts.league_id AND admin_id = auth.uid()));
+
+  ALTER TABLE public.league_messages ENABLE ROW LEVEL SECURITY;
+  CREATE POLICY "League members can view messages" ON public.league_messages FOR SELECT USING (public.is_league_member(league_id));
+  CREATE POLICY "League members can post messages" ON public.league_messages FOR INSERT WITH CHECK (
+    user_id = auth.uid() AND public.is_league_member(league_id));
+  CREATE POLICY "Users can edit their own messages" ON public.league_messages FOR UPDATE USING (user_id = auth.uid());
+  CREATE POLICY "Users can delete their own messages, admins can delete any" ON public.league_messages FOR DELETE USING (
+    user_id = auth.uid() OR EXISTS (SELECT 1 FROM public.leagues WHERE id = league_messages.league_id AND admin_id = auth.uid()));
+
+  ALTER TABLE public.league_invites ENABLE ROW LEVEL SECURITY;
+  CREATE POLICY "Invited user can view their own invites" ON public.league_invites FOR SELECT USING (
+    invited_user_id = auth.uid()
+    OR invited_email = (SELECT email FROM public.profiles WHERE id = auth.uid())
+    OR invited_by = auth.uid()
+    OR public.is_league_member(league_id));
+  CREATE POLICY "League admin can create invites" ON public.league_invites FOR INSERT WITH CHECK (
+    invited_by = auth.uid() AND EXISTS (SELECT 1 FROM public.leagues WHERE id = league_id AND admin_id = auth.uid()));
+  CREATE POLICY "Invited user can update their invite status" ON public.league_invites FOR UPDATE USING (
+    invited_user_id = auth.uid() OR EXISTS (SELECT 1 FROM public.leagues WHERE id = league_invites.league_id AND admin_id = auth.uid()));
+  CREATE POLICY "League admin can delete invites" ON public.league_invites FOR DELETE USING (
+    invited_by = auth.uid() OR EXISTS (SELECT 1 FROM public.leagues WHERE id = league_invites.league_id AND admin_id = auth.uid()));
+`;
+
+/**
+ * The leagues as they are live today: tables, rules, the REAL helper/invite/trigger/standings/start functions from the
+ * migrations. Call on a db from newDb({ publicPlay: true }). The Supabase default "new tables are open to the web
+ * roles" is switched on first, so a table a later migration closes (league_bans) really has to close it itself.
+ */
+export async function loadLeagueFixture(db) {
+  await db.exec(`
+    GRANT USAGE ON SCHEMA public TO anon, authenticated, service_role;
+    ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO anon, authenticated, service_role;
+    GRANT ALL ON ALL TABLES IN SCHEMA public TO anon, authenticated, service_role;
+  `);
+  await db.exec(LEAGUE_TABLES);
+
+  const createLeagues = readMigration('20260513120000_create_leagues.sql');
+  await db.exec(extractAnyFunction(readMigration('20260513140000_fix_leagues_rls_recursion.sql'), 'is_league_member'));
+  await db.exec(LEAGUE_RULES);
+  // The real invite functions and the "admin left, promote the oldest member" trigger.
+  await db.exec(sliceBetween(createLeagues, 'CREATE OR REPLACE FUNCTION accept_league_invite_by_token', '$$ LANGUAGE plpgsql SECURITY DEFINER;'));
+  await db.exec(sliceBetween(createLeagues, 'CREATE OR REPLACE FUNCTION accept_league_invite(', '$$ LANGUAGE plpgsql SECURITY DEFINER;'));
+  await db.exec(sliceBetween(createLeagues, 'CREATE OR REPLACE FUNCTION promote_oldest_member_on_admin_leave()', '$$ LANGUAGE plpgsql SECURITY DEFINER;'));
+  await db.exec(sliceBetween(createLeagues, 'CREATE TRIGGER trigger_promote_on_admin_leave', 'promote_oldest_member_on_admin_leave();'));
+  // The real standings views (all-time, then the quarterly rebuild) and the real start function (v8).
+  await db.exec(readMigration('20260608180000_standings_only_completed_drafts.sql'));
+  await db.exec(readMigration('20260914120000_universal_quarterly_seasons.sql'));
+  await db.exec(readMigration('20260611150000_start_league_draft_rpc_v8.sql'));
+}
+
+export const PUBLIC_LEAGUE_MIGRATIONS = {
+  A: '20261214100000_public_leagues_foundation.sql',
+  B: '20261214110000_public_leagues_identity.sql',
+  C: '20261214120000_public_leagues_drafts_chat.sql',
+};
+
+/** Load the public leagues migrations (default: all three, in order). */
+export async function loadPublicLeagues(db, steps = ['A', 'B', 'C']) {
+  for (const s of steps) await db.exec(readMigration(PUBLIC_LEAGUE_MIGRATIONS[s]));
+  // Test-the-tests hook: break something on purpose, then confirm the tests notice.
+  if (process.env.MUTATE_LEAGUES_SQL) await db.exec(process.env.MUTATE_LEAGUES_SQL);
+}

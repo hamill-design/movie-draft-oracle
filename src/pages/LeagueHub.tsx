@@ -4,6 +4,7 @@ import { socialShareImageMetaNodes } from '@/components/seo/SocialShareImageMeta
 import { breadcrumbListNode, graphJsonLd, webPageNode } from '@/components/seo/jsonLd';
 import { Breadcrumbs } from '@/components/Breadcrumbs';
 import { useAuth } from '@/contexts/AuthContext';
+import { PublicLeaguesSection } from '@/components/league/PublicLeaguesSection';
 import { MOVIE_DRAFTER_PURPLE_SHELL } from '@/lib/pageGradients';
 import leagueTrophyIllustration from '@/assets/illustrations/illus/league-trophy.svg';
 import leagueStandingsIllustration from '@/assets/illustrations/illus/league-standings.png';
@@ -92,6 +93,8 @@ const LeagueHub = () => {
             </div>
           </header>
 
+          <PublicLeaguesSection onCreate={handleGoToCreateLeague} />
+
           <div className="flex flex-col gap-10 font-brockmann text-greyscale-blue-100 text-base leading-relaxed">
             <section aria-labelledby="what-heading">
               <h2 id="what-heading" className="m-0 mb-3 font-brockmann font-semibold text-xl text-greyscale-blue-50">
@@ -177,8 +180,9 @@ const LeagueHub = () => {
                 </h2>
                 <p className="m-0">
                   Whoever creates the league is its <strong>admin</strong> — they can schedule drafts, rename
-                  the league, and manage members. Leagues are invite-only: the admin invites people by email,
-                  and they join with one click from the invite.
+                  the league, and manage members. Leagues are invite-only by default: the admin invites people by
+                  email, and they join with one click from the invite. An admin can also make a league
+                  <strong> public</strong>, so anyone signed in can find it and join with one tap.
                 </p>
               </div>
             </section>

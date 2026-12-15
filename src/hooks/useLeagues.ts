@@ -12,10 +12,51 @@ export interface League {
   admin_id: string;
   created_at: string;
   updated_at: string;
+  /** 'private' (invite only, the default) or 'public' (anyone signed in can find and join it). */
+  visibility?: LeagueVisibility;
+  /** Public leagues stop taking new members at this number. */
+  member_cap?: number;
+  /** When the league last went public (the "now public" notice is for members who joined before this). */
+  made_public_at?: string | null;
   /** Filled by useUserLeagues when available */
   member_count?: number;
   draft_count?: number;
 }
+
+export type LeagueVisibility = 'private' | 'public';
+
+/** One card in the "Public leagues" list (what list_public_leagues returns). Safe for signed-out visitors. */
+export interface PublicLeagueCard {
+  league_id: string;
+  name: string;
+  member_count: number;
+  member_cap: number;
+  drafts_played: number;
+  last_draft_at: string | null;
+  is_full: boolean;
+  is_member: boolean;
+}
+
+/** The header numbers of a public league (what get_public_league returns). Never an email, never a member id. */
+export interface PublicLeagueInfo {
+  id: string;
+  name: string;
+  member_count: number;
+  member_cap: number;
+  is_full: boolean;
+  drafts_played: number;
+  upcoming_drafts: number;
+  /** The admin's public name. */
+  admin_name: string | null;
+  created_at: string;
+  made_public_at: string | null;
+  is_member: boolean;
+  /** The admin removed this person and blocked them from the Join button. */
+  blocked_me: boolean;
+}
+
+/** What the league actions answer: worked, or the plain-English reason it did not (written by the database). */
+export type LeagueActionResult = { ok: true } | { ok: false; error: string };
 
 export interface LeagueMember {
   id: string;
@@ -74,6 +115,8 @@ export interface LeagueDraftEntry {
   is_multiplayer: boolean;
   player_ids: string[];
   added_at: string;
+  /** Only on rows from usePublicLeagueDrafts (a stranger's view): where the draft stands. */
+  public_status?: 'scheduled' | 'in_progress' | 'completed';
   draft?: {
     id: string;
     title: string;
@@ -125,6 +168,9 @@ export const useUserLeagues = () => {
           admin_id,
           created_at,
           updated_at,
+          visibility,
+          member_cap,
+          made_public_at,
           league_members (count),
           league_drafts (count)
         )
@@ -199,6 +245,110 @@ export const useLeague = (leagueId: string | undefined) => {
   }, [leagueId]);
 
   return { league, loading, refetch };
+};
+
+// ── Public leagues (what strangers can see) ──────────────────────────────────
+
+/** The list on the /league page: public leagues, busy ones first. `null` while loading. Works signed out. */
+export const usePublicLeagues = (limit = 24) => {
+  const [leagues, setLeagues] = useState<PublicLeagueCard[] | null>(null);
+
+  const load = useCallback(async () => {
+    const { data, error } = await (supabase as any).rpc('list_public_leagues', { p_limit: limit });
+    // A hiccup (or public leagues not installed yet) shows the empty state rather than an error.
+    setLeagues(error || !Array.isArray(data) ? [] : (data as PublicLeagueCard[]));
+  }, [limit]);
+
+  useEffect(() => { load(); }, [load]);
+  return { leagues, reload: load };
+};
+
+/** The header numbers for one public league. `info` is null for a private or missing league. Works signed out. */
+export const usePublicLeague = (leagueId: string | undefined) => {
+  const [info, setInfo] = useState<PublicLeagueInfo | null>(null);
+  const [loading, setLoading] = useState(true);
+
+  const load = useCallback(async () => {
+    if (!leagueId) { setInfo(null); setLoading(false); return; }
+    const { data, error } = await (supabase as any).rpc('get_public_league', { p_league: leagueId });
+    setInfo(error || !data ? null : (data as PublicLeagueInfo));
+    setLoading(false);
+  }, [leagueId]);
+
+  useEffect(() => {
+    setLoading(true);
+    load();
+  }, [load]);
+
+  return { info, loading, refetch: load };
+};
+
+/** What get_public_league_drafts returns for one draft. */
+interface PublicLeagueDraftRow {
+  entry_id: string;
+  /** Only given once the draft is finished. */
+  draft_id: string | null;
+  status: 'scheduled' | 'in_progress' | 'completed';
+  draft_type: string | null;
+  theme: string | null;
+  draft_title: string | null;
+  scheduled_at: string | null;
+  added_at: string;
+}
+
+/** Same theme names the draft rows carry (start_league_scheduled_draft maps them the same way). */
+const draftThemeForType = (draftType: string | null): string =>
+  draftType === 'year' ? 'year' : draftType === 'spec-draft' ? 'spec-draft' : 'people';
+
+/** Shapes a stranger's row like a member's league draft, so the same cards can show it. */
+const publicRowToEntry = (leagueId: string, r: PublicLeagueDraftRow): LeagueDraftEntry => ({
+  id: r.entry_id,
+  league_id: leagueId,
+  draft_id: r.draft_id,
+  scheduled_at: r.scheduled_at,
+  draft_type: r.draft_type,
+  theme: r.theme,
+  categories: [],
+  notes: null,
+  is_multiplayer: true,
+  player_ids: [],
+  added_at: r.added_at,
+  public_status: r.status,
+  draft: r.status === 'scheduled'
+    ? undefined
+    : {
+        id: r.draft_id ?? r.entry_id,
+        title: r.draft_title ?? '',
+        theme: draftThemeForType(r.draft_type),
+        is_complete: r.status === 'completed',
+        created_at: r.scheduled_at ?? r.added_at,
+        user_id: '',
+        option: r.theme ?? '',
+        is_multiplayer: true,
+        categories: [],
+      },
+});
+
+/** A public league's drafts for someone who is not a member (upcoming, in progress, finished). */
+export const usePublicLeagueDrafts = (leagueId: string | undefined, enabled: boolean) => {
+  const [drafts, setDrafts] = useState<LeagueDraftEntry[]>([]);
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    if (!leagueId || !enabled) { setDrafts([]); setLoading(false); return; }
+    let cancelled = false;
+    setLoading(true);
+    (supabase as any)
+      .rpc('get_public_league_drafts', { p_league: leagueId })
+      .then(({ data, error }: { data: PublicLeagueDraftRow[] | null; error: unknown }) => {
+        if (cancelled) return;
+        setDrafts(error || !Array.isArray(data) ? [] : data.map((r) => publicRowToEntry(leagueId, r)));
+        setLoading(false);
+      });
+    return () => { cancelled = true; };
+  }, [leagueId, enabled]);
+
+  return { drafts, loading };
 };
 
 // ── League members ───────────────────────────────────────────────────────────
@@ -585,6 +735,24 @@ export const useLeagueActions = () => {
     return league as League;
   };
 
+  /** Join a public league with one tap. The database refuses (with a plain-English reason) if you can't. */
+  const joinPublicLeague = async (leagueId: string): Promise<LeagueActionResult> => {
+    const { error } = await (supabase as any).rpc('join_public_league', { p_league: leagueId });
+    return error ? { ok: false, error: error.message || 'Could not join this league.' } : { ok: true };
+  };
+
+  /** Admin only: make a league public or private again. Going public checks the league's name and your public name. */
+  const setLeagueVisibility = async (leagueId: string, visibility: LeagueVisibility): Promise<LeagueActionResult> => {
+    const { error } = await (supabase as any).rpc('set_league_visibility', { p_league: leagueId, p_visibility: visibility });
+    return error ? { ok: false, error: error.message || 'Could not change who can join.' } : { ok: true };
+  };
+
+  /** Admin only: remove a member of a public league and stop them rejoining with the Join button. */
+  const removeAndBlockMember = async (leagueId: string, userId: string): Promise<LeagueActionResult> => {
+    const { error } = await (supabase as any).rpc('remove_and_block_league_member', { p_league: leagueId, p_user: userId });
+    return error ? { ok: false, error: error.message || 'Could not remove this member.' } : { ok: true };
+  };
+
   const updateLeagueName = async (leagueId: string, name: string): Promise<boolean> => {
     const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
     const { error } = await supabase.from('leagues')
@@ -685,6 +853,7 @@ export const useLeagueActions = () => {
 
   return {
     createLeague, updateLeagueName,
+    joinPublicLeague, setLeagueVisibility, removeAndBlockMember,
     addDraftToLeague, removeDraftFromLeague, scheduleDraft, removeScheduledDraft, updateScheduledDraft,
     inviteByUsername, removeMember,
     acceptInvite, declineInvite, acceptInviteByToken,

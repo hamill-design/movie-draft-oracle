@@ -49,6 +49,7 @@ import { cn } from '@/lib/utils';
 import { usePeopleSearch } from '@/hooks/usePeopleSearch';
 import { ActorPortrait } from '@/components/ActorPortrait';
 import { HeaderIcon3 } from '@/components/HeaderIcon3';
+import { LeagueVisibilityCard } from '@/components/league/LeagueVisibilityCard';
 import { PersonIcon, CalendarIcon, MultiPersonIcon } from '@/components/icons';
 import {
   fetchPublicSpecDraftSummaries,
@@ -67,6 +68,13 @@ const NAV_ITEMS: { id: TabId; label: string }[] = [
 ];
 
 type ScheduleSlice = 'filmography' | 'year' | 'alternate';
+
+/** A draft in a public league is hand-picked: 2 to 6 players, the admin included. */
+const PUBLIC_DRAFT_MIN_PLAYERS = 2;
+const PUBLIC_DRAFT_MAX_PLAYERS = 6;
+
+/** What the database shows for a member of a public league who has not chosen a public name yet. */
+const NO_PUBLIC_NAME = 'Member';
 
 function sectionShellProps() {
   return {
@@ -182,6 +190,7 @@ const LeagueSettings = () => {
     updateScheduledDraft,
     removeScheduledDraft,
     removeMember,
+    removeAndBlockMember,
     inviteByUsername,
   } = useLeagueActions();
 
@@ -267,12 +276,26 @@ const LeagueSettings = () => {
     }
   }, [league, leagueLoading, user, leagueId, navigate]);
 
-  // When members load (and we're NOT already in edit mode), default all players selected
+  const isPublicLeague = league?.visibility === 'public';
+
+  /** Who is ticked by default: everyone in a private league; only the admin in a public one (2 to 6 are hand-picked). */
+  const defaultPlayerIds = useCallback(
+    () => (isPublicLeague ? [league!.admin_id] : members.map((m) => m.user_id)),
+    [isPublicLeague, league, members],
+  );
+
+  // Public league drafts are always played online (a local draft can't score points for strangers).
+  useEffect(() => {
+    if (isPublicLeague) setSchedIsMultiplayer(true);
+  }, [isPublicLeague]);
+
+  // When members load (and we're NOT already in edit mode), set the default player selection
   useEffect(() => {
     if (!membersLoading && members.length > 0 && !editingEntryId) {
-      setSchedPlayerIds(members.map((m) => m.user_id));
+      setSchedPlayerIds(defaultPlayerIds());
     }
-  }, [membersLoading, members.length, editingEntryId]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [membersLoading, members.length, editingEntryId, isPublicLeague]);
 
   // Detect ?edit=<entryId> in the URL and pre-populate the scheduling form
   useEffect(() => {
@@ -295,7 +318,7 @@ const LeagueSettings = () => {
     }
 
     // Multiplayer
-    setSchedIsMultiplayer(!!entry.is_multiplayer);
+    setSchedIsMultiplayer(isPublicLeague ? true : !!entry.is_multiplayer);
 
     // Notes
     setSchedNotes(entry.notes ?? '');
@@ -329,7 +352,7 @@ const LeagueSettings = () => {
     if (entry.player_ids?.length) {
       setSchedPlayerIds(entry.player_ids);
     } else {
-      setSchedPlayerIds(members.map((m) => m.user_id));
+      setSchedPlayerIds(defaultPlayerIds());
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [searchParams.get('edit'), drafts.length, membersLoading]);
@@ -361,20 +384,20 @@ const LeagueSettings = () => {
     setSchedDatePart('');
     setSchedTimePart('');
     setSchedNotes('');
-    setSchedIsMultiplayer(false);
+    setSchedIsMultiplayer(isPublicLeague);
     setScheduleSlice('filmography');
     setYearThemeInput('');
     setSelectedPerson(null);
     setSpecDraftId('');
     scheduleCategoryForm.reset({ participants: [], categories: [] });
-    setSchedPlayerIds(members.map((m) => m.user_id));
+    setSchedPlayerIds(defaultPlayerIds());
     setEditingEntryId(null);
     setSearchParams((prev) => {
       const p = new URLSearchParams(prev);
       p.delete('edit');
       return p;
     }, { replace: true });
-  }, [members, scheduleCategoryForm, setSearchParams]);
+  }, [defaultPlayerIds, isPublicLeague, scheduleCategoryForm, setSearchParams]);
 
   if (leagueLoading) {
     return (
@@ -448,9 +471,22 @@ const LeagueSettings = () => {
       categoriesOut = undefined;
     }
 
-    // Determine player_ids: empty means "all members"
-    const allSelected = schedPlayerIds.length === members.length;
-    const playerIdsOut = allSelected ? [] : schedPlayerIds;
+    // Determine player_ids: empty means "all members" (never in a public league: 2 to 6 are hand-picked, admin included)
+    let playerIdsOut: string[];
+    if (isPublicLeague) {
+      playerIdsOut = Array.from(new Set([league.admin_id, ...schedPlayerIds]));
+      if (playerIdsOut.length < PUBLIC_DRAFT_MIN_PLAYERS || playerIdsOut.length > PUBLIC_DRAFT_MAX_PLAYERS) {
+        toast({
+          title: `Pick ${PUBLIC_DRAFT_MIN_PLAYERS} to ${PUBLIC_DRAFT_MAX_PLAYERS} players.`,
+          description: 'That includes you.',
+          variant: 'destructive',
+        });
+        return;
+      }
+    } else {
+      const allSelected = schedPlayerIds.length === members.length;
+      playerIdsOut = allSelected ? [] : schedPlayerIds;
+    }
 
     setScheduling(true);
 
@@ -462,7 +498,7 @@ const LeagueSettings = () => {
         theme: themeValue ?? null,
         categories: categoriesOut ?? [],
         notes: schedNotes.trim() || null,
-        is_multiplayer: schedIsMultiplayer,
+        is_multiplayer: isPublicLeague ? true : schedIsMultiplayer,
         player_ids: playerIdsOut,
       });
     } else {
@@ -473,7 +509,7 @@ const LeagueSettings = () => {
         schedNotes.trim() || undefined,
         themeValue,
         categoriesOut,
-        schedIsMultiplayer,
+        isPublicLeague ? true : schedIsMultiplayer,
         playerIdsOut,
       );
     }
@@ -584,6 +620,17 @@ const LeagueSettings = () => {
 
   const handleRemoveMember = async () => {
     if (!memberToRemove) return;
+    if (isPublicLeague) {
+      const result = await removeAndBlockMember(leagueId!, memberToRemove);
+      setMemberToRemove(null);
+      if (result.ok) {
+        refetchMembers();
+        toast({ title: 'Member removed and blocked.' });
+      } else {
+        toast({ title: 'Could not remove member.', description: result.error, variant: 'destructive' });
+      }
+      return;
+    }
     const ok = await removeMember(leagueId!, memberToRemove);
     setMemberToRemove(null);
     if (ok) {
@@ -707,6 +754,10 @@ const LeagueSettings = () => {
                       <p className="text-lg text-greyscale-blue-50 m-0">
                         {draftCountTotal}
                       </p>
+                    </div>
+
+                    <div className="py-5">
+                      <LeagueVisibilityCard league={league} memberCount={members.length} onChanged={refetchLeague} />
                     </div>
                   </div>
                 </section>
@@ -1079,40 +1130,44 @@ const LeagueSettings = () => {
                       <Label className="text-[#BDC3C2] text-sm font-medium leading-5 font-brockmann m-0">
                         Draft Format
                       </Label>
-                      <div className="flex gap-3">
-                        <button
-                          type="button"
-                          onClick={() => setSchedIsMultiplayer(false)}
-                          className={cn(
-                            'flex-1 py-3 px-4 rounded-[6px] flex items-center justify-center gap-2 text-sm font-medium transition-colors font-brockmann',
-                            !schedIsMultiplayer
-                              ? 'bg-brand-primary text-greyscale-blue-100'
-                              : 'bg-greyscale-purp-850 hover:bg-greyscale-purp-800 text-greyscale-blue-100',
-                          )}
-                          style={schedIsMultiplayer ? { outline: '1px solid #49474B', outlineOffset: '-1px' } : undefined}
-                        >
-                          <Monitor className="w-4 h-4 shrink-0" aria-hidden />
-                          Local
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setSchedIsMultiplayer(true)}
-                          className={cn(
-                            'flex-1 py-3 px-4 rounded-[6px] flex items-center justify-center gap-2 text-sm font-medium transition-colors font-brockmann',
-                            schedIsMultiplayer
-                              ? 'bg-brand-primary text-greyscale-blue-100'
-                              : 'bg-greyscale-purp-850 hover:bg-greyscale-purp-800 text-greyscale-blue-100',
-                          )}
-                          style={!schedIsMultiplayer ? { outline: '1px solid #49474B', outlineOffset: '-1px' } : undefined}
-                        >
-                          <Wifi className="w-4 h-4 shrink-0" aria-hidden />
-                          Multiplayer
-                        </button>
-                      </div>
+                      {!isPublicLeague && (
+                        <div className="flex gap-3">
+                          <button
+                            type="button"
+                            onClick={() => setSchedIsMultiplayer(false)}
+                            className={cn(
+                              'flex-1 py-3 px-4 rounded-[6px] flex items-center justify-center gap-2 text-sm font-medium transition-colors font-brockmann',
+                              !schedIsMultiplayer
+                                ? 'bg-brand-primary text-greyscale-blue-100'
+                                : 'bg-greyscale-purp-850 hover:bg-greyscale-purp-800 text-greyscale-blue-100',
+                            )}
+                            style={schedIsMultiplayer ? { outline: '1px solid #49474B', outlineOffset: '-1px' } : undefined}
+                          >
+                            <Monitor className="w-4 h-4 shrink-0" aria-hidden />
+                            Local
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setSchedIsMultiplayer(true)}
+                            className={cn(
+                              'flex-1 py-3 px-4 rounded-[6px] flex items-center justify-center gap-2 text-sm font-medium transition-colors font-brockmann',
+                              schedIsMultiplayer
+                                ? 'bg-brand-primary text-greyscale-blue-100'
+                                : 'bg-greyscale-purp-850 hover:bg-greyscale-purp-800 text-greyscale-blue-100',
+                            )}
+                            style={!schedIsMultiplayer ? { outline: '1px solid #49474B', outlineOffset: '-1px' } : undefined}
+                          >
+                            <Wifi className="w-4 h-4 shrink-0" aria-hidden />
+                            Multiplayer
+                          </button>
+                        </div>
+                      )}
                       <p className="text-xs text-greyscale-blue-500 m-0">
-                        {schedIsMultiplayer
-                          ? 'Each player joins from their own device using an invite code.'
-                          : 'Everyone plays together on the same screen in the same room.'}
+                        {isPublicLeague
+                          ? 'Drafts in a public league are played online: each player joins from their own device.'
+                          : schedIsMultiplayer
+                            ? 'Each player joins from their own device using an invite code.'
+                            : 'Everyone plays together on the same screen in the same room.'}
                       </p>
                     </div>
 
@@ -1123,24 +1178,28 @@ const LeagueSettings = () => {
                           <Label className="text-[#BDC3C2] text-sm font-medium leading-5 font-brockmann m-0">
                             Players in this draft
                           </Label>
-                          <button
-                            type="button"
-                            className="text-xs font-medium text-purple-300 hover:text-white font-brockmann"
-                            onClick={() => {
-                              if (schedPlayerIds.length === members.length) {
-                                setSchedPlayerIds([]);
-                              } else {
-                                setSchedPlayerIds(members.map((m) => m.user_id));
-                              }
-                            }}
-                          >
-                            {schedPlayerIds.length === members.length ? 'Deselect all' : 'Select all'}
-                          </button>
+                          {!isPublicLeague && (
+                            <button
+                              type="button"
+                              className="text-xs font-medium text-purple-300 hover:text-white font-brockmann"
+                              onClick={() => {
+                                if (schedPlayerIds.length === members.length) {
+                                  setSchedPlayerIds([]);
+                                } else {
+                                  setSchedPlayerIds(members.map((m) => m.user_id));
+                                }
+                              }}
+                            >
+                              {schedPlayerIds.length === members.length ? 'Deselect all' : 'Select all'}
+                            </button>
+                          )}
                         </div>
                         <p className="text-xs text-greyscale-blue-500 m-0 font-brockmann">
-                          {schedPlayerIds.length === members.length
-                            ? 'All league members are in this draft.'
-                            : `${schedPlayerIds.length} of ${members.length} members selected.`}
+                          {isPublicLeague
+                            ? `Pick ${PUBLIC_DRAFT_MIN_PLAYERS} to ${PUBLIC_DRAFT_MAX_PLAYERS} players, you included (${schedPlayerIds.length} picked). Only members with a public name can play.`
+                            : schedPlayerIds.length === members.length
+                              ? 'All league members are in this draft.'
+                              : `${schedPlayerIds.length} of ${members.length} members selected.`}
                         </p>
                         <div className="flex flex-col gap-2">
                           {membersLoading ? (
@@ -1149,11 +1208,20 @@ const LeagueSettings = () => {
                             members.map((member) => {
                               const name = member.profile?.name ?? member.profile?.email ?? 'Player';
                               const selected = schedPlayerIds.includes(member.user_id);
+                              // Public leagues: the admin is always in, and a member needs a public name to be seated.
+                              const isAdminRow = isPublicLeague && member.user_id === league.admin_id;
+                              const noPublicName = isPublicLeague && !isAdminRow && name === NO_PUBLIC_NAME;
+                              const locked = isAdminRow || noPublicName;
                               return (
                                 <button
                                   key={member.user_id}
                                   type="button"
+                                  disabled={locked}
                                   onClick={() => {
+                                    if (isPublicLeague && !selected && schedPlayerIds.length >= PUBLIC_DRAFT_MAX_PLAYERS) {
+                                      toast({ title: `A draft has at most ${PUBLIC_DRAFT_MAX_PLAYERS} players.`, variant: 'destructive' });
+                                      return;
+                                    }
                                     setSchedPlayerIds((prev) =>
                                       selected
                                         ? prev.filter((id) => id !== member.user_id)
@@ -1161,7 +1229,8 @@ const LeagueSettings = () => {
                                     );
                                   }}
                                   className={cn(
-                                    'flex items-center gap-3 rounded-[6px] px-3 py-2.5 text-left transition-colors font-brockmann',
+                                    'flex items-center gap-3 rounded-[6px] px-3 py-2.5 text-left transition-colors font-brockmann disabled:cursor-not-allowed',
+                                    noPublicName && 'opacity-50',
                                     selected
                                       ? 'bg-[#7142FF]/20'
                                       : 'bg-[#1A1A1D] hover:bg-[#252528]',
@@ -1195,6 +1264,9 @@ const LeagueSettings = () => {
                                     </span>
                                     {member.role === 'admin' && (
                                       <span className="text-[10px] text-[#907AFF]">Admin</span>
+                                    )}
+                                    {noPublicName && (
+                                      <span className="text-[10px] text-greyscale-blue-400">Needs a public name first</span>
                                     )}
                                   </div>
                                 </button>
@@ -1244,6 +1316,7 @@ const LeagueSettings = () => {
                       || !schedDatePart
                       || !schedTimePart
                       || schedPlayerIds.length === 0
+                      || (isPublicLeague && schedPlayerIds.length < PUBLIC_DRAFT_MIN_PLAYERS)
                       || (scheduleSlice === 'filmography' && !selectedPerson)
                       || (scheduleSlice === 'year' && !yearThemeInput.trim())
                       || (scheduleSlice === 'alternate'
@@ -1276,6 +1349,12 @@ const LeagueSettings = () => {
                           <span className="font-bold">Email invites:</span> Add addresses below, then send a batch. Invitees receive a league link — they&apos;ll join after signing in or creating an account.
                         </p>
                       </div>
+                      {isPublicLeague && (
+                        <p className="m-0 font-brockmann text-sm text-greyscale-blue-300">
+                          This league is public, so anyone signed in can also find it on the Leagues page and join
+                          with one tap. Invites still work.
+                        </p>
+                      )}
 
                       <div className="flex flex-wrap gap-2">
                         <Input
@@ -1477,7 +1556,7 @@ const LeagueSettings = () => {
                                   style={{ outline: '1px solid rgba(239,68,68,0.3)', outlineOffset: '-1px' }}
                                 >
                                   <UserMinus className="w-3 h-3" />
-                                  Remove
+                                  {isPublicLeague ? 'Remove and block' : 'Remove'}
                                 </button>
                               )}
                             </div>
@@ -1496,9 +1575,11 @@ const LeagueSettings = () => {
       <AlertDialog open={!!memberToRemove} onOpenChange={(o) => !o && setMemberToRemove(null)}>
         <AlertDialogContent className="bg-[#161618] border-[#49474B] text-greyscale-blue-50">
           <AlertDialogHeader>
-            <AlertDialogTitle>Remove member?</AlertDialogTitle>
+            <AlertDialogTitle>{isPublicLeague ? 'Remove and block member?' : 'Remove member?'}</AlertDialogTitle>
             <AlertDialogDescription>
-              They will lose access to this league and its standings history.
+              {isPublicLeague
+                ? "They will lose their place in this league and can't rejoin with the Join button. You can still invite them again later."
+                : 'They will lose access to this league and its standings history.'}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -1507,7 +1588,7 @@ const LeagueSettings = () => {
               onClick={handleRemoveMember}
               className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
             >
-              Remove
+              {isPublicLeague ? 'Remove and block' : 'Remove'}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

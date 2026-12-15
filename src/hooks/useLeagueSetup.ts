@@ -12,7 +12,11 @@ export const useLeagueSetup = () => {
   const [searchParams] = useSearchParams();
   const leagueParam = searchParams.get('league');
   const { user } = useAuth();
-  const { leagues, loading: leaguesLoading } = useUserLeagues();
+  const { leagues: allLeagues, loading: leaguesLoading } = useUserLeagues();
+  // Public leagues are not offered here: setup adds league mates by email, and a public league never shows emails.
+  // Its admin runs drafts from the league's Schedule tab instead.
+  const leagues = useMemo(() => allLeagues.filter((l) => l.visibility !== 'public'), [allLeagues]);
+  const hasPublicLeagues = allLeagues.length > leagues.length;
 
   const [enabled, setEnabled] = useState(!!leagueParam);
   const [leagueId, setLeagueId] = useState<string | null>(leagueParam);
@@ -40,6 +44,8 @@ export const useLeagueSetup = () => {
 
   return {
     leagues,
+    /** The user is in at least one public league (not listed above). */
+    hasPublicLeagues,
     leaguesLoading,
     enabled,
     setEnabled,
