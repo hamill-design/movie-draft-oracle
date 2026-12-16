@@ -1,7 +1,7 @@
 # Movie Drafter — Public Leagues Plan
 
 > Living document. Started 2026-12-14. Status: **Phase 1 (database) is LIVE (2026-12-15, post-check matched).
-> Phase 2 (website) is built and browser-checked on mocked data, uncommitted and not on Staging yet. Phases 3 and 4 not started.**
+> Phase 2 (website) is built, browser-checked on mocked data, and pushed to Staging 2026-12-15 (commit 6159b4c). The Staging test script (Phase 4) has not been run. Phases 3 and 4 not started.**
 > Check boxes off as we go. Items marked **[OPEN]** are small calls with a recommended default in brackets.
 > Companion docs: [public-matchmaking-plan.md](public-matchmaking-plan.md) (public play, which this reuses),
 > [profile-email-lockdown.md](profile-email-lockdown.md) (must be live first, see Phase 0).
@@ -9,14 +9,14 @@
 ## 1. The goal
 
 Today every league is private: only members can see it, and you get in by invite. This plan lets a league's
-admin make their league **public**, so strangers can find it, look at it, and join it with one tap.
+admin make their league **public**, so strangers can find it, look at it, and ask to join it with one tap. The admin approves each request (changed 2026-12-15, see section 13).
 
 "Public" has three possible levels. **v1 is levels 1 and 2:**
 
 | Level | What it means | In v1? |
 |---|---|---|
 | 1. Viewable | Anyone, signed in or not, can open the league page and read standings and drafts. | Yes |
-| 2. Joinable | The league is listed in a "Public leagues" browser, and any signed-in player taps Join. | Yes |
+| 2. Joinable | The league is listed in a "Public leagues" browser, and any signed-in player taps Request to Join; the admin approves. | Yes |
 | 3. Played | League drafts have open seats that members sign up for. | No (see section 12) |
 
 ## 2. Decisions made so far
@@ -25,7 +25,7 @@ admin make their league **public**, so strangers can find it, look at it, and jo
 |---|---|---|
 | Who makes a league public | **Each league's admin chooses**, per league. No site-owner gating. Default for every league is **Private**; every existing league stays private when this ships. A site-curated "Featured league" idea is a later add-on. | 2026-12-14 |
 | Scope of v1 | **Levels 1 and 2**: viewable plus joinable. | 2026-12-14 |
-| How joining works | **Open join, one tap, no approval.** Needs an account and a public name (the same rules as public play). Removed members are blocked from rejoining. | 2026-12-14 |
+| How joining works | **By request: one tap to ask, the admin approves or declines.** Needs an account and a public name (the same rules as public play). Removed or blocked people cannot ask again. Replaces the first decision ("open join, one tap, no approval", 2026-12-14); see section 13. | 2026-12-15 |
 | Size | **50 members per public league.** Stored as a number on the league so it can change without a new migration. | 2026-12-14 |
 | What strangers see | **Public name and avatar only. Never an email.** Decided on the server, not by the screen. | 2026-12-14 |
 | Drafts in a public league | **Only the admin can add or schedule drafts**, and must **hand-pick 2 to 6 players** each time. "Everyone" is not allowed. | 2026-12-14 |
@@ -75,14 +75,14 @@ prompt that returns people to what they clicked (`SignInPrompt`), and the open-g
    chat, member emails, or any private league. Ordinary members of a public league cannot read its pending invites
    either (those hold the invited people's email addresses): only the admin, the sender and the invited person can.
 4. **Joining:** a signed-in player with a public name, not banned from public play, not removed from this league,
-   while the league is under 50, taps Join and is a member. Rate limited.
+   while the league is under 50, taps Request to Join; the admin approves and then they are a member. Rate limited.
 5. **Names:** in a public league everyone appears by public name and avatar. A member who has no public name shows
    as "Member". Emails are never returned for a public league, to anyone, including other members.
 6. **Drafts:** only the admin schedules or attaches drafts. Each needs 2 to 6 hand-picked members (admin included),
    must be an **online** draft (a local one cannot score points for strangers), and everyone picked needs a public
    name. Their names on the draft are public names. The screen should only offer members who have one.
 7. **Chat:** posting is refused in a public league and the Messages tab is hidden.
-8. **Removing a member** in a public league also blocks them from rejoining by the Join button. The admin can still
+8. **Removing a member** in a public league also blocks them from asking to join again. The admin can still
    invite anyone: an invite the admin sends to someone they blocked works, and the block stays on record.
 9. **Reporting:** anyone signed in can report a public league (name or behaviour). It lands on the existing admin
    reports page, filed against the league's admin with the league's name in the details.
@@ -95,11 +95,11 @@ outlines, designed dropdowns only, plain text over lucide icons.
 
 | # | Screen | What changes |
 |---|---|---|
-| 1 | **Create League** ([LeagueCreate.tsx](../src/pages/LeagueCreate.tsx)) | New "Who can join?" choice, **Private / Public**, in the same style as "Open to the public" in draft setup (`OpenGameChoice`). Public shows one line: "Anyone signed in can find and join. Names and photos show, emails never do." |
+| 1 | **Create League** ([LeagueCreate.tsx](../src/pages/LeagueCreate.tsx)) | New "Who can join?" choice, **Private / Public**, in the same style as "Open to the public" in draft setup (`OpenGameChoice`). Public shows one line: "Anyone signed in can find it and ask to join. You approve each request. Names and photos show, emails never do." |
 | 2 | **League Settings, General tab** ([LeagueSettings.tsx](../src/pages/LeagueSettings.tsx)) | The same switch, a confirmation when going Private to Public, and "12 of 50 members" under it. |
 | 3 | **League Settings, members list** | On a public league **Remove** becomes "Remove and block". |
-| 4 | **`/league` hub** ([LeagueHub.tsx](../src/pages/LeagueHub.tsx)) | New **Public leagues** section under the intro: cards in the open-games tile style (name, members, drafts played, **Join League**). States: loading, empty ("No public leagues yet. Start one."), full, already a member ("Open"), signed out (Join opens the sign-in prompt and returns here). |
-| 5 | **League page, non-member** ([LeaguePage.tsx](../src/pages/LeaguePage.tsx)) | Read-only. Header, a **Join League** button, tabs **Standings** and **Drafts** only, no admin buttons. Signed out: the sign-in prompt. Plus a small "Report" menu. |
+| 4 | **`/league` hub** ([LeagueHub.tsx](../src/pages/LeagueHub.tsx)) | New **Public leagues** section under the intro: cards in the open-games tile style (name, members, drafts played, **Request to Join**). States: loading, empty ("No public leagues yet. Start one."), full, already a member ("Open"), request sent, not accepted, signed out (the button opens the sign-in prompt and returns here). |
+| 5 | **League page, non-member** ([LeaguePage.tsx](../src/pages/LeaguePage.tsx)) | Read-only. Header, a **Request to Join** button (becomes "Request Sent" with a Cancel link), tabs **Standings** and **Drafts** only, no admin buttons. Signed out: the sign-in prompt. Plus a small "Report" menu. |
 | 6 | **League page, member of a public league** | A "Public" tag by the name, **Messages tab hidden**. Members who joined before the league went public also see a banner: "This league is now public. Your name and photo are visible to everyone. Emails never are." with a **Leave league** button and a dismiss. Dismissal is remembered on that device. The admin and anyone who joined after the flip don't see it. |
 | 7 | **Schedule a draft** (settings, Schedule tab) | In a public league the player picker is required (2 to 6) and "all members" is gone. |
 | 8 | **Draft setup, "Part of a league"** | For a public league the league is not selectable by members, with the note "Only the league admin can add drafts to a public league." |
@@ -122,8 +122,8 @@ The hub list loads after the page (it is not in the prerendered HTML), so the ma
   lets someone who is already a member re-accept an invite, and leaves private leagues uncapped.
 - `set_league_visibility(league, visibility)`: admin only, name filter, public play open and not suspended, admin
   needs a public name, 5 changes an hour. Setting what it already is changes nothing and costs nothing.
-- `join_public_league(league)`: signed in, public play open, not suspended, public name, league public, not already a
-  member, not blocked, not full, 10 joins a day. A private league and a missing one give the same message.
+- ~~`join_public_league(league)`~~ (the one-tap join, built first) is **removed** by the join-requests migration; see section 13 for
+  `request_to_join_public_league` and the admin's answers.
 - `remove_and_block_league_member(league, user)`: admin only, not yourself; removes and records the block.
 - `get_public_league(league)`: header numbers for anyone (name, members, cap, drafts played, upcoming, admin's public
   name, am I a member, am I blocked). `null` for a private or missing league.
@@ -240,7 +240,7 @@ insert rule "League creators can add themselves as first member".
   on `leagues` looped into each other ("infinite recursion detected in policy"), which would have broken the leagues
   table live. Fixed with `_is_league_admin()`.
 
-### Phase 2: Website (L) — built 2026-12-15, uncommitted
+### Phase 2: Website (L) — built 2026-12-15, pushed to Staging
 - [x] `src/hooks/useLeagues.ts`: `usePublicLeagues`, `usePublicLeague`, `usePublicLeagueDrafts`, `joinPublicLeague`, `setLeagueVisibility`,
   `removeAndBlockMember`; `League` gets `visibility`, `member_cap`, `made_public_at`. New `src/hooks/useJoinPublicLeague.tsx` (sign-in / public-name / join in one place).
 - [x] Screens 1 to 8 in section 5: hub "Public leagues" list (`PublicLeaguesSection`), Create League "Who can join?", settings "Who can join"
@@ -322,14 +322,23 @@ same as before.
 
 **Test script (two accounts, A and B, plus a signed-out window):**
 1. A creates a league with **Public** chosen; it appears in the hub's Public leagues list.
-2. Signed out, open the league link: standings and drafts show, no chat, no emails; Join asks to sign in and returns to the league.
-3. B joins; B appears by public name and avatar in the standings; A's settings show "2 of 50".
+2. Signed out, open the league link: standings and drafts show, no chat, no emails; Request to Join asks to sign in and returns to the league.
+3. B taps Request to Join (button becomes "Request Sent"); A gets a bell notice and sees B in Settings > Join Requests; A approves; B appears by public name and avatar in the standings and A's settings show "2 of 50"; B gets a "You're in" notice.
 4. A schedules a draft: the player picker is required; pick B and A; start it; names on the draft are public names.
 5. B tries to attach their own draft to the league: refused. B tries to post chat: Messages tab is gone.
-6. A removes and blocks B; B can no longer join and sees why.
+6. A removes and blocks B; B can no longer ask to join and sees why. Also: a second account C asks, A declines, C sees "Not Accepted" with a date a week away; a third D is "Decline and block"-ed.
 7. A flips the league to Private: the hub no longer lists it and a signed-out visitor gets "League not found".
 8. B reports a different public league: it shows on `/admin/reports`.
 9. Open an existing private league as a member: nothing has changed (emails in the invite screens, chat, scheduling).
+
+**Staging test run 2026-12-15** (on localhost: same pushed code, same live database; the Staging site address is not in the docs). Test league: "Staging Test League",
+id `7c9df48a-9fa1-48db-bc7b-e3eaaeb2fa45`, admin = the user's account (A). Results so far:
+- Step 1 PASS: created as Public, shows "Public league", no Messages tab, listed in the hub's Public leagues list.
+- Step 2 PASS: signed out (127.0.0.1 origin, no session) the page shows standings and drafts, "Run by <public name>", no Messages tab; Join opens "Sign in to join this league".
+  Read as the anonymous role straight from the database: list / get / drafts / standings answer; `league_members`, `league_messages`, `league_invites` come back empty; `get_league_profiles` is denied; an unknown id gives null. Not yet checked: that signing in brings the visitor back to the league.
+- Step 9 PASS: the user's private leagues ("The Master") still show Messages, Start New Draft, Schedule (Local / Multiplayer, Deselect all), plain "Remove", no public label or notice.
+- Steps 3 to 8: waiting for a second account (B) signed in on the signed-out window. **Re-written 2026-12-15 for join requests** (steps 3 and 6 above): run them after the join-requests SQL is live.
+- Note: "Brooklyn Draft League" (also admin = the user) was made public 2026-12-15 16:12 UTC, before this run; leave it.
 
 ## 8. Safety checklist (a launch gate)
 
@@ -337,7 +346,7 @@ same as before.
 - [x] League names pass the word filter at the moment of going public, and when a public league is renamed (tested).
 - [x] Report path works through `report_player` and lands on the admin list (tested). The Report menu is on the league page (Phase 2, built).
 - [x] Removed people cannot rejoin; public-play bans apply (tested).
-- [x] Rate limits on joining (10 a day) and on flipping visibility (5 an hour) (tested).
+- [x] Rate limits on asking to join (10 a day, 100 waiting per league) and on flipping visibility (5 an hour) (tested).
 - [x] No chat (tested). No indexing and no sitemap entry (league pages are `noindex`).
 - [x] Private leagues' standings are no longer readable signed out (tested).
 
@@ -368,7 +377,7 @@ same as before.
 
 ## 11. Test files and files touched
 
-- New: `supabase/tests/publicLeagues.test.mjs`, the three migrations (`20261214100000`, `20261214110000`, `20261214120000`), this doc.
+- New: `supabase/tests/publicLeagues.test.mjs`, the four migrations (`20261214100000`, `20261214110000`, `20261214120000`, `20261215100000` join requests), this doc.
 - Changed (web): `useLeagues.ts`, `LeagueCreate.tsx`, `LeagueSettings.tsx`, `LeagueHub.tsx`, `LeaguePage.tsx`,
   `LeagueMessageBoard.tsx`, `LeagueSetupSection.tsx`, `useLeagueSetup.ts`, `InviteSeatDialog.tsx`, `useDraftLeague.ts`.
 - Changed (mobile): `mobile/hooks/useLeagues.ts`, `mobile/app/leagues.tsx`, `mobile/app/league/create.tsx`,
@@ -378,9 +387,50 @@ same as before.
 ## 12. Not in v1
 
 - Chat in public leagues, with reporting on messages.
-- Request-to-join / approval, and admin-adjustable member cap.
+- Admin-adjustable member cap. (Request-to-join was added 2026-12-15, section 13.)
 - Level 3: league drafts with open seats members sign up for (reuse the public-table machinery).
 - Google indexing, share-link previews (like the final-scores previews), sitemap entries.
 - Featured / official leagues curated by the site owner, search and filters on the hub.
 - "Someone joined your league" notifications.
 - Win-farming guards for league scoring.
+
+## 13. Join requests (added 2026-12-15)
+
+The user did not want public leagues "completely open like Quick Play": joining is now **by request**, and the league
+admin decides. Built the same day, one tap for the visitor.
+
+**What people see**
+- Visitor: **Request to Join** (league page and hub card). After tapping: a toast, the button reads **Request Sent**, and
+  on the league page a "<admin's public name> will see your request" line with **Cancel request**. If the admin said no:
+  **Not Accepted** and "You can ask again on <date>" (a week). Full / blocked / signed out work as before.
+- Admin: a **"N Requests to Join"** button next to Settings on the league page, a bell notice ("New request to join X" /
+  "3 requests to join X", one unread notice per league, kept up to date), and **Settings > Join Requests** with the
+  people waiting (public name, photo, how long ago) and **Approve**, **Decline**, **Decline and block** (asks to confirm).
+  Approve is disabled while the league is full. An approved person gets a "You're in" bell notice. A "no" is not announced.
+
+**Rules (all in the database)**
+- One request per person per league. Asking again while waiting changes nothing. 10 requests a day per person
+  (`public_play_events` kind `league_join_request`). At most 100 waiting per league, so one admin cannot be buried.
+- Declined: the row stays 7 days so the person cannot ask again at once. "Taking the request back" only works while it is
+  waiting (it cannot wipe a decline). **Decline and block** writes the same block list as "Remove and block", permanently.
+- A request disappears when the person becomes a member another way (an admin's invite), when they are blocked, or when the
+  league goes private. Invites still work and skip the request.
+- Nobody gets in without the admin saying yes. The old one-tap `join_public_league` is dropped.
+- The web roles have no access to the requests table at all; only the functions use it (like `league_bans`).
+
+**Database** (`supabase/migrations/20261215100000_public_leagues_join_requests.sql`): table `league_join_requests`;
+functions `request_to_join_public_league`, `cancel_league_join_request`, `list_my_league_requests`,
+`list_league_join_requests` (admin), `approve_league_join_request` (admin), `decline_league_join_request(league, user, block)`
+(admin); `get_public_league` gains `my_request`, `my_request_retry_at`, `pending_requests` (admin only); notification types
+`league_join_request` and `league_request_approved`; three clean-up triggers. the join tests were rewritten and extended (the whole
+suite went from 701 to 717 tests; all pass except 1 old failure in `profileLockdown`), and deliberate breakage is caught.
+
+**Web** (`src/hooks/useRequestToJoinLeague.tsx` replaces `useJoinPublicLeague.tsx`; `useLeagues.ts` has `useMyLeagueRequests`,
+`useLeagueJoinRequests` and the four actions, mirrored in `mobile/hooks/useLeagues.ts`; `LeaguePage`, `LeagueSettings`
+(new tab), `PublicLeaguesSection`, `NotificationBell`, wording in `LeagueCreate`, `LeagueHub`, `LeagueVisibilityCard`,
+`SignInPrompt`). Browser-checked on stubbed data at desktop and 375px: hub card states, request / cancel / declined / full
+on the league page, the admin button, Approve / Decline / Decline and block / refusal message, empty state.
+
+**Status:** built and tested locally, **uncommitted**. The SQL is **not live yet** (the user pastes it). Until it is, the
+pushed Staging build still calls the dropped `join_public_league`, so apply the SQL and push the web code together.
+Mobile screens for requests come with Phase 3 (the hook actions are already there).

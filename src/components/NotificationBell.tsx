@@ -114,7 +114,11 @@ function NotificationThumbnail({
 }) {
   const shell = 'flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-full';
 
-  if (notification.type === 'league_invite') {
+  if (
+    notification.type === 'league_invite'
+    || notification.type === 'league_join_request'
+    || notification.type === 'league_request_approved'
+  ) {
     return <LeagueTrophyThumbnail />;
   }
 

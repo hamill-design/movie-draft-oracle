@@ -1,8 +1,9 @@
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { useParams, useNavigate, useSearchParams } from 'react-router-dom';
 import { Helmet } from 'react-helmet-async';
+import { format } from 'date-fns';
 import {
-  Settings, CalendarClock,
+  Settings, CalendarClock, UserPlus,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import {
@@ -16,7 +17,7 @@ import {
   usePublicLeague, usePublicLeagueDrafts,
   type LeagueStanding, type LeagueDraftEntry,
 } from '@/hooks/useLeagues';
-import { useJoinPublicLeague } from '@/hooks/useJoinPublicLeague';
+import { useRequestToJoinLeague } from '@/hooks/useRequestToJoinLeague';
 import { ReportLeagueButton } from '@/components/league/ReportLeagueButton';
 import {
   type Quarter, getQuarter, currentQuarter, quarterId, parseQuarterId, quarterLabel, quartersEqual,
@@ -221,11 +222,11 @@ const LeaguePage = () => {
   const { league, loading: leagueLoading } = useLeague(leagueId);
   const { members } = useLeagueMembers(leagueId);
   const { drafts: memberDrafts, loading: memberDraftsLoading } = useLeagueDrafts(leagueId);
-  const { info: publicInfo, loading: publicInfoLoading } = usePublicLeague(leagueId);
+  const { info: publicInfo, loading: publicInfoLoading, refetch: refetchPublicInfo } = usePublicLeague(leagueId);
   const { removeScheduledDraft, acceptInvite, declineInvite, removeMember } = useLeagueActions();
   const { invites: pendingInvites, loading: invitesLoading } = usePendingLeagueInvites();
 
-  // Public leagues: anyone can read them. A visitor who is not a member gets a read-only view with a Join button.
+  // Public leagues: anyone can read them. A visitor who is not a member gets a read-only view with a Request to Join button.
   const isPublic = league?.visibility === 'public';
   const isMember = members.some((m) => m.user_id === user?.id) || !!publicInfo?.is_member;
   const showPublicView = isPublic && !isMember;
@@ -234,10 +235,10 @@ const LeaguePage = () => {
   const draftsLoading = showPublicView ? strangerDraftsLoading : memberDraftsLoading;
   const { quarters, activeQuarter } = useLeagueQuarters(drafts);
 
-  const { join, busyId, prompt: joinPrompt } = useJoinPublicLeague(
+  // Asking (or taking the request back) only changes the button: read this league's header info again.
+  const { request, cancel, busyId, prompt: joinPrompt } = useRequestToJoinLeague(
     `/league/${leagueId ?? ''}`,
-    // Reload so every membership-gated query (members, drafts, standings) re-fetches with the new access.
-    useCallback(() => window.location.reload(), []),
+    useCallback(() => { void refetchPublicInfo(); }, [refetchPublicInfo]),
   );
   const [noticeDismissed, setNoticeDismissed] = useState(() => readNoticeDismissed(leagueId));
   const [confirmLeave, setConfirmLeave] = useState(false);
@@ -658,6 +659,17 @@ const LeaguePage = () => {
   const joinBlockedReason = publicInfo?.blocked_me
     ? "You can't join this league."
     : null;
+  // The visitor's request: waiting for the admin, or turned down (asking is closed for a week).
+  const requestWaiting = publicInfo?.my_request === 'pending';
+  const requestDeclined = publicInfo?.my_request === 'declined';
+  const requestButtonLabel =
+    busyId !== null ? 'Sending…'
+    : publicInfo?.is_full ? 'League Full'
+    : requestWaiting ? 'Request Sent'
+    : requestDeclined ? 'Not Accepted'
+    : 'Request to Join';
+  // The admin: how many people are waiting to be let in.
+  const waitingRequests = isPublic && isAdmin ? (publicInfo?.pending_requests ?? 0) : 0;
 
   return (
     <>
@@ -720,16 +732,35 @@ const LeaguePage = () => {
                   <div className="flex items-center gap-2">
                     <button
                       type="button"
-                      onClick={() => join(leagueId!)}
-                      disabled={busyId !== null || !!joinBlockedReason || !!publicInfo?.is_full}
+                      onClick={() => request(leagueId!)}
+                      disabled={busyId !== null || !!joinBlockedReason || !!publicInfo?.is_full || requestWaiting || requestDeclined}
                       className="inline-flex h-12 items-center justify-center rounded-[2px] bg-[#7142FF] px-6 text-center font-brockmann text-base font-semibold leading-6 tracking-[0.32px] text-[#FCFFFF] transition-colors hover:bg-[#5e32e0] disabled:pointer-events-none disabled:opacity-50"
                     >
-                      {busyId !== null ? 'Joining…' : publicInfo?.is_full ? 'League Full' : 'Join League'}
+                      {requestButtonLabel}
                     </button>
                     {user && !isAdmin && (
                       <ReportLeagueButton leagueName={league.name} adminId={league.admin_id} />
                     )}
                   </div>
+                  {requestWaiting && (
+                    <p className="m-0 flex max-w-[280px] flex-wrap items-center justify-end gap-x-2 text-right text-xs leading-4 text-[#BDC3C2]">
+                      <span>{publicInfo?.admin_name ? `${publicInfo.admin_name} will see your request.` : 'The league admin will see your request.'}</span>
+                      <button
+                        type="button"
+                        onClick={() => void cancel(leagueId!)}
+                        disabled={busyId !== null}
+                        className="border-0 bg-transparent p-0 font-brockmann text-xs font-semibold leading-4 text-[#BCB2FF] underline underline-offset-2 hover:text-white disabled:opacity-50"
+                      >
+                        Cancel request
+                      </button>
+                    </p>
+                  )}
+                  {requestDeclined && (
+                    <p className="m-0 max-w-[260px] text-right text-xs leading-4 text-[#BDC3C2]">
+                      Your last request was not accepted.
+                      {publicInfo?.my_request_retry_at ? ` You can ask again on ${format(new Date(publicInfo.my_request_retry_at), 'MMM d')}.` : ''}
+                    </p>
+                  )}
                   {joinBlockedReason && (
                     <p className="m-0 max-w-[260px] text-right text-xs leading-4 text-[#BDC3C2]">{joinBlockedReason}</p>
                   )}
@@ -739,6 +770,18 @@ const LeaguePage = () => {
                 <div className="flex shrink-0 items-center gap-2 self-end md:self-auto">
                   <ReportLeagueButton leagueName={league.name} adminId={league.admin_id} />
                 </div>
+              )}
+              {waitingRequests > 0 && (
+                <button
+                  type="button"
+                  onClick={() => navigate(`/league/${leagueId}/settings?tab=requests`)}
+                  className="inline-flex shrink-0 items-center gap-2 self-end rounded-[2px] bg-[#7142FF] px-3 py-2 text-sm font-semibold leading-5 text-[#FCFFFF] transition-colors hover:bg-[#5e32e0] md:self-auto"
+                >
+                  <UserPlus className="size-4" aria-hidden />
+                  <span className="text-center">
+                    {waitingRequests} {waitingRequests === 1 ? 'Request' : 'Requests'} to Join
+                  </span>
+                </button>
               )}
               {isAdmin && (
                 <button
@@ -1103,8 +1146,8 @@ const LeaguePage = () => {
           <AlertDialogHeader>
             <AlertDialogTitle className="text-greyscale-blue-100">Leave this league?</AlertDialogTitle>
             <AlertDialogDescription className="text-greyscale-blue-400">
-              You will no longer appear in its standings. Because the league is public you can join again later with
-              the Join button.
+              You will no longer appear in its standings. Because the league is public you can ask to join again later
+              with the Request to Join button.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

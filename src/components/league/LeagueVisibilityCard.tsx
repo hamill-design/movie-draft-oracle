@@ -19,7 +19,7 @@ interface LeagueVisibilityCardProps {
 }
 
 /**
- * "Who can join?" in the league settings: Private (invite only) or Public (anyone signed in can find and join).
+ * "Who can join?" in the league settings: Private (invite only) or Public (anyone signed in can find it and ask to join; you approve each request).
  * Either change asks for a confirmation first. Going public also needs the admin's own public name and a league
  * name that passes the word filter; the database checks both and its reason is shown here.
  */
@@ -74,7 +74,7 @@ export function LeagueVisibilityCard({ league, memberCount, onChanged }: LeagueV
           onClick={() => choose('public')}
           icon={<Globe className="h-5 w-5" aria-hidden />}
           title="Public"
-          hint="Anyone signed in can find and join. Names and photos show, emails never do."
+          hint="Anyone signed in can find it and ask to join. You approve each request. Names and photos show, emails never do."
         />
       </div>
       {current === 'public' && (
@@ -107,7 +107,7 @@ export function LeagueVisibilityCard({ league, memberCount, onChanged }: LeagueV
                 </AlertDialogTitle>
                 <AlertDialogDescription className="font-brockmann text-sm leading-6 text-[#BDC3C2]">
                   {target === 'public'
-                    ? 'Anyone signed in will be able to find this league, read its standings and drafts, and join with one tap. Members show by their public name and photo (someone without a public name shows as "Member"). Emails never show. Messages are turned off and only you can add drafts. Members who are already here will see a notice and can leave.'
+                    ? 'Anyone signed in will be able to find this league, read its standings and drafts, and ask to join. Nobody gets in until you approve their request. Members show by their public name and photo (someone without a public name shows as "Member"). Emails never show. Messages are turned off and only you can add drafts. Members who are already here will see a notice and can leave.'
                     : 'The league disappears from the Public leagues list and strangers can no longer open it. Nobody is removed, and messages come back.'}
                 </AlertDialogDescription>
               </AlertDialogHeader>
