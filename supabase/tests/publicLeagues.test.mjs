@@ -3,6 +3,7 @@
 //   supabase/migrations/20261214100000_public_leagues_foundation.sql   switch, join, block, cap, strangers' read functions
 //   supabase/migrations/20261214110000_public_leagues_identity.sql     standings views, get_league_profiles, invites
 //   supabase/migrations/20261214120000_public_leagues_drafts_chat.sql  draft start v9, members cannot attach drafts, no chat
+//   supabase/migrations/20261215100000_public_leagues_join_requests.sql join by request: ask, admin approves or declines
 //
 // The league tables, their rules (by their live names) and the real helper, invite, trigger, standings and draft-start
 // functions come from helpers.mjs (loadLeagueFixture), so "before" shows the real problem and "after" shows it gone.
@@ -56,6 +57,12 @@ async function newLeague(db, admin, name, { members = [], visibility = null, cap
   }
   if (cap) await q(db, `UPDATE public.leagues SET member_cap = $2 WHERE id = $1`, [id, cap]);
   return id;
+}
+
+/** The way people get into a public league now: they ask, and the league's admin says yes. */
+async function admit(db, admin, who, leagueId) {
+  await asUser(db, who, () => rpcJson(db, 'request_to_join_public_league', leagueId));
+  await asUser(db, admin, () => rpcJson(db, 'approve_league_join_request', leagueId, who.id));
 }
 
 let movieSeq = 5000;
@@ -280,7 +287,7 @@ describe('set_league_visibility', () => {
     await sleep(15);
     await asUser(db, admin, () => rpcJson(db, 'set_league_visibility', league, 'public'));
     await sleep(15);
-    await asUser(db, late, () => rpcJson(db, 'join_public_league', league));
+    await admit(db, admin, late, league);
     const rows = await q(db, `SELECT m.user_id, m.joined_at < l.made_public_at AS joined_before_public
                               FROM public.league_members m JOIN public.leagues l ON l.id = m.league_id WHERE m.league_id = $1`, [league]);
     const flag = (u) => rows.find((r) => r.user_id === u.id).joined_before_public;
@@ -373,8 +380,12 @@ describe('what strangers can read from a public league', () => {
     const l = await asAnon(db, () => rpcJson(db, 'get_public_league', publicLeague));
     assert.deepEqual(Object.keys(l).sort(), [
       'admin_name', 'blocked_me', 'created_at', 'drafts_played', 'id', 'is_full', 'is_member', 'made_public_at',
-      'member_cap', 'member_count', 'name', 'upcoming_drafts',
+      'member_cap', 'member_count', 'my_request', 'my_request_retry_at', 'name', 'pending_requests', 'upcoming_drafts',
     ]);
+    // The three request fields are empty for a signed-out visitor.
+    assert.equal(l.my_request, null);
+    assert.equal(l.my_request_retry_at, null);
+    assert.equal(l.pending_requests, null);
     assert.equal(l.name, 'Open Reel');
     assert.equal(l.member_count, 3);
     assert.equal(l.member_cap, 50);
@@ -484,9 +495,16 @@ describe('list_public_leagues: the order', () => {
   });
 });
 
-// ── 5. Joining ──────────────────────────────────────────────────────────────────────────────────────────────────
+// ── 5. Asking to join, and the admin's answer ───────────────────────────────────────────────────────────────────
 
-describe('join_public_league', () => {
+const notices = (db, userId, type) =>
+  q(db, `SELECT title, body, link, reference_id, metadata, is_read FROM public.notifications WHERE user_id = $1 AND type = $2 ORDER BY created_at, id`, [userId, type]);
+const memberCount = (db, league, userId) =>
+  q(db, `SELECT count(*)::int AS n FROM public.league_members WHERE league_id = $1 AND user_id = $2`, [league, userId]).then((r) => r[0].n);
+const requestRows = (db, league) =>
+  q(db, `SELECT user_id, status FROM public.league_join_requests WHERE league_id = $1`, [league]);
+
+describe('request_to_join_public_league', () => {
   let db; let admin; let league;
   before(async () => {
     db = await setupWithMigrations();
@@ -494,78 +512,345 @@ describe('join_public_league', () => {
     league = await newLeague(db, admin, 'Join me', { visibility: 'public' });
   });
 
-  test('a signed-in person with a public name joins with one call and becomes a member, not an admin', async () => {
-    const joiner = await person(db, 'Joiner', { publicName: 'The_Joiner' });
-    const r = await asUser(db, joiner, () => rpcJson(db, 'join_public_league', league));
-    assert.deepEqual(r, { league_id: league, joined: true, already_member: false });
-    const [m] = await q(db, `SELECT role FROM public.league_members WHERE league_id = $1 AND user_id = $2`, [league, joiner.id]);
-    assert.equal(m.role, 'member');
-    assert.equal((await asUser(db, joiner, () => rpcJson(db, 'get_public_league', league))).is_member, true);
+  test('a signed-in person with a public name asks with one call: waiting, NOT a member, and the admin is told', async () => {
+    const asker = await person(db, 'Asker', { publicName: 'The_Asker' });
+    const r = await asUser(db, asker, () => rpcJson(db, 'request_to_join_public_league', league));
+    assert.deepEqual(r, { league_id: league, status: 'pending' });
+    assert.equal(await memberCount(db, league, asker.id), 0, 'asking does not let anyone in');
+    assert.deepEqual((await requestRows(db, league)).map((x) => [x.user_id, x.status]), [[asker.id, 'pending']]);
+
+    const info = await asUser(db, asker, () => rpcJson(db, 'get_public_league', league));
+    assert.equal(info.is_member, false);
+    assert.equal(info.my_request, 'pending');
+
+    const adminNotices = await notices(db, admin.id, 'league_join_request');
+    assert.equal(adminNotices.length, 1);
+    assert.equal(adminNotices[0].title, 'New request to join Join me');
+    assert.equal(adminNotices[0].body, 'The_Asker wants to join');
+    assert.equal(adminNotices[0].link, `/league/${league}/settings?tab=requests`);
+    assert.equal(adminNotices[0].reference_id, league);
+    assert.equal(adminNotices[0].is_read, false);
+    assert.equal((await notices(db, asker.id, 'league_join_request')).length, 0, 'only the admin is told');
   });
 
-  test('joining twice is harmless: one membership, no error, no extra rate limit use', async () => {
-    const joiner = await person(db, 'Twice', { publicName: 'Joins_Twice' });
-    await asUser(db, joiner, () => rpcJson(db, 'join_public_league', league));
-    const again = await asUser(db, joiner, () => rpcJson(db, 'join_public_league', league));
-    assert.deepEqual(again, { league_id: league, joined: false, already_member: true });
-    assert.equal((await q(db, `SELECT count(*)::int AS n FROM public.league_members WHERE league_id = $1 AND user_id = $2`, [league, joiner.id]))[0].n, 1);
+  test('asking twice is harmless: one request, one notice, no extra rate limit use', async () => {
+    const asker = await person(db, 'Twice', { publicName: 'Asks_Twice' });
+    await asUser(db, asker, () => rpcJson(db, 'request_to_join_public_league', league));
+    const again = await asUser(db, asker, () => rpcJson(db, 'request_to_join_public_league', league));
+    assert.deepEqual(again, { league_id: league, status: 'pending' });
+    assert.equal((await q(db, `SELECT count(*)::int AS n FROM public.league_join_requests WHERE league_id = $1 AND user_id = $2`, [league, asker.id]))[0].n, 1);
+    assert.equal((await q(db, `SELECT count(*)::int AS n FROM public.public_play_events WHERE user_id = $1 AND kind = 'league_join_request'`, [asker.id]))[0].n, 1);
+  });
+
+  test('someone who is already a member just hears so: no request, no notice', async () => {
+    const member = await person(db, 'AlreadyIn', { publicName: 'Already_In' });
+    const l = await newLeague(db, admin, 'Already in league', { visibility: 'public', members: [member] });
+    const r = await asUser(db, member, () => rpcJson(db, 'request_to_join_public_league', l));
+    assert.deepEqual(r, { league_id: l, status: 'already_member' });
+    assert.equal((await requestRows(db, l)).length, 0);
+    assert.equal((await notices(db, admin.id, 'league_join_request')).filter((n) => n.reference_id === l).length, 0);
   });
 
   test('refused: signed out, signed-out database role, no public name, suspended, public play off', async () => {
     const noName = await person(db, 'NoPublicName');
-    await assert.rejects(asUser(db, null, () => rpcJson(db, 'join_public_league', league), 'authenticated'), /Sign in to play public games/);
-    await assert.rejects(asAnon(db, () => rpcJson(db, 'join_public_league', league)), /permission denied/);
-    await assert.rejects(asUser(db, noName, () => rpcJson(db, 'join_public_league', league)), /Choose a display name first/);
+    await assert.rejects(asUser(db, null, () => rpcJson(db, 'request_to_join_public_league', league), 'authenticated'), /Sign in to play public games/);
+    await assert.rejects(asAnon(db, () => rpcJson(db, 'request_to_join_public_league', league)), /permission denied/);
+    await assert.rejects(asUser(db, noName, () => rpcJson(db, 'request_to_join_public_league', league)), /Choose a display name first/);
 
     const banned = await person(db, 'JoinBanned', { publicName: 'Join_Banned' });
     await q(db, `UPDATE public.profiles SET is_banned = true WHERE id = $1`, [banned.id]);
-    await assert.rejects(asUser(db, banned, () => rpcJson(db, 'join_public_league', league)), /suspended from public play/);
+    await assert.rejects(asUser(db, banned, () => rpcJson(db, 'request_to_join_public_league', league)), /suspended from public play/);
 
     const ok = await person(db, 'SwitchJoiner', { publicName: 'Switch_Joiner' });
     await setMode(db, 'off');
     try {
-      await assert.rejects(asUser(db, ok, () => rpcJson(db, 'join_public_league', league)), /Public play is not open yet/);
+      await assert.rejects(asUser(db, ok, () => rpcJson(db, 'request_to_join_public_league', league)), /Public play is not open yet/);
     } finally {
       await setMode(db, 'on');
     }
-    for (const p of [noName, banned, ok]) {
-      assert.equal((await q(db, `SELECT count(*)::int AS n FROM public.league_members WHERE league_id = $1 AND user_id = $2`, [league, p.id]))[0].n, 0);
-    }
+    const ids = [noName, banned, ok].map((p) => p.id);
+    assert.equal((await q(db, `SELECT count(*)::int AS n FROM public.league_join_requests WHERE user_id = ANY($1::uuid[])`, [ids]))[0].n, 0);
   });
 
-  test('a private league and one that does not exist look the same, and nobody gets in', async () => {
+  test('a private league and one that does not exist look the same, and nothing is recorded', async () => {
     const privateLeague = await newLeague(db, admin, 'Not for joining');
-    const joiner = await person(db, 'PrivJoiner', { publicName: 'Priv_Joiner' });
-    await assert.rejects(asUser(db, joiner, () => rpcJson(db, 'join_public_league', privateLeague)), /not open to new members/);
-    await assert.rejects(asUser(db, joiner, () => rpcJson(db, 'join_public_league', uuid())), /not open to new members/);
-    assert.equal((await q(db, `SELECT count(*)::int AS n FROM public.league_members WHERE league_id = $1 AND user_id = $2`, [privateLeague, joiner.id]))[0].n, 0);
+    const asker = await person(db, 'PrivAsker', { publicName: 'Priv_Asker' });
+    await assert.rejects(asUser(db, asker, () => rpcJson(db, 'request_to_join_public_league', privateLeague)), /not open to new members/);
+    await assert.rejects(asUser(db, asker, () => rpcJson(db, 'request_to_join_public_league', uuid())), /not open to new members/);
+    assert.equal((await requestRows(db, privateLeague)).length, 0);
   });
 
-  test('a full league refuses (and the cap is a number on the league, so it can change)', async () => {
+  test('a full league refuses a request (and the cap is a number on the league, so it can change)', async () => {
     const tiny = await newLeague(db, admin, 'Tiny league', { visibility: 'public', cap: 2 });
     const first = await person(db, 'TinyFirst', { publicName: 'Tiny_First' });
     const second = await person(db, 'TinySecond', { publicName: 'Tiny_Second' });
-    await asUser(db, first, () => rpcJson(db, 'join_public_league', tiny));
+    await admit(db, admin, first, tiny);
     assert.equal((await asAnon(db, () => rpcJson(db, 'get_public_league', tiny))).is_full, true);
-    await assert.rejects(asUser(db, second, () => rpcJson(db, 'join_public_league', tiny)), /This league is full/);
+    await assert.rejects(asUser(db, second, () => rpcJson(db, 'request_to_join_public_league', tiny)), /This league is full/);
     await q(db, `UPDATE public.leagues SET member_cap = 3 WHERE id = $1`, [tiny]);
-    await asUser(db, second, () => rpcJson(db, 'join_public_league', tiny));
+    await admit(db, admin, second, tiny);
     assert.equal((await q(db, `SELECT count(*)::int AS n FROM public.league_members WHERE league_id = $1`, [tiny]))[0].n, 3);
   });
 
-  test('rate limited: ten leagues a day', async () => {
-    const joiner = await person(db, 'Greedy', { publicName: 'Greedy_Joiner' });
+  test('rate limited: ten requests a day', async () => {
+    const asker = await person(db, 'Greedy', { publicName: 'Greedy_Asker' });
     for (let i = 0; i < 10; i += 1) {
       const l = await newLeague(db, admin, `Rate league ${i}`, { visibility: 'public' });
-      await asUser(db, joiner, () => rpcJson(db, 'join_public_league', l));
+      await asUser(db, asker, () => rpcJson(db, 'request_to_join_public_league', l));
     }
     const eleventh = await newLeague(db, admin, 'Rate league 11', { visibility: 'public' });
-    await assert.rejects(asUser(db, joiner, () => rpcJson(db, 'join_public_league', eleventh)), /joined a lot of leagues today/);
+    await assert.rejects(asUser(db, asker, () => rpcJson(db, 'request_to_join_public_league', eleventh)), /asked to join a lot of leagues today/);
   });
 
-  test('the web roles cannot add themselves to a league any other way', async () => {
+  test('a league only keeps 100 requests waiting, so one admin cannot be buried', async () => {
+    const busy = await newLeague(db, admin, 'Very busy league', { visibility: 'public' });
+    for (let i = 0; i < 100; i += 1) {
+      const p = await makePlayer(db, { name: `Crowd ${i}`, email: `crowd.${i}.${busy.slice(0, 6)}@example.test`, publicName: `Crowd_${i}_${busy.slice(0, 4)}` });
+      await q(db, `INSERT INTO public.league_join_requests (league_id, user_id) VALUES ($1, $2)`, [busy, p.id]);
+    }
+    const late = await person(db, 'CrowdLate', { publicName: 'Crowd_Late' });
+    await assert.rejects(asUser(db, late, () => rpcJson(db, 'request_to_join_public_league', busy)), /lot of requests waiting/);
+  });
+
+  test('the old one-tap join is gone, and the web roles cannot add themselves to a league or touch the requests table', async () => {
     const sneak = await person(db, 'Sneak', { publicName: 'Sneaky_One' });
+    await assert.rejects(asUser(db, sneak, () => rpcJson(db, 'join_public_league', league)), /does not exist|permission denied/);
     await assert.rejects(asUser(db, sneak, () => q(db, `INSERT INTO public.league_members (league_id, user_id) VALUES ($1, $2)`, [league, sneak.id])), /row-level security/);
+    await assert.rejects(asUser(db, sneak, () => q(db, `INSERT INTO public.league_join_requests (league_id, user_id, status) VALUES ($1, $2, 'approved')`, [league, sneak.id])), /permission denied/);
+    await assert.rejects(asUser(db, sneak, () => q(db, `SELECT * FROM public.league_join_requests`)), /permission denied/);
+    await assert.rejects(asAnon(db, () => q(db, `SELECT * FROM public.league_join_requests`)), /permission denied/);
+    await assert.rejects(asUser(db, sneak, () => q(db, `DELETE FROM public.league_join_requests`)), /permission denied/);
+  });
+});
+
+describe('the admin answers requests', () => {
+  let db; let admin; let league;
+  before(async () => {
+    db = await setupWithMigrations();
+    admin = await person(db, 'AnsAdmin', { publicName: 'Answer_Admin' });
+    league = await newLeague(db, admin, 'Answer league', { visibility: 'public' });
+  });
+
+  test('the admin sees who is waiting, oldest first, by public name and photo: never an email or a real name', async () => {
+    const ann = await person(db, 'ListAnn', { publicName: 'List_Ann', avatar: 'https://img/ann.png' });
+    const bob = await person(db, 'ListBob', { publicName: 'List_Bob' });
+    const l = await newLeague(db, admin, 'List league', { visibility: 'public' });
+    await asUser(db, ann, () => rpcJson(db, 'request_to_join_public_league', l));
+    await sleep(15);
+    await asUser(db, bob, () => rpcJson(db, 'request_to_join_public_league', l));
+    const rows = await asUser(db, admin, () => rpc(db, 'list_league_join_requests', l));
+    assert.deepEqual(rows.map((r) => r.public_name), ['List_Ann', 'List_Bob']);
+    assert.equal(rows[0].avatar_url, 'https://img/ann.png');
+    assert.deepEqual(Object.keys(rows[0]).sort(), ['avatar_url', 'public_name', 'requested_at', 'user_id']);
+    assert.ok(!JSON.stringify(rows).includes('example.test'), 'no email');
+    assert.ok(!JSON.stringify(rows).includes('Real'), 'no real name');
+  });
+
+  test('only the admin can see or answer requests: not a member, not the person asking, not a stranger, not signed out', async () => {
+    const member = await person(db, 'OnlyMember', { publicName: 'Only_Member' });
+    const asker = await person(db, 'OnlyAsker', { publicName: 'Only_Asker' });
+    const l = await newLeague(db, admin, 'Admin-only league', { visibility: 'public', members: [member] });
+    await asUser(db, asker, () => rpcJson(db, 'request_to_join_public_league', l));
+    for (const who of [member, asker]) {
+      await assert.rejects(asUser(db, who, () => rpc(db, 'list_league_join_requests', l)), /Only the league admin/);
+      await assert.rejects(asUser(db, who, () => rpcJson(db, 'approve_league_join_request', l, asker.id)), /Only the league admin/);
+      await assert.rejects(asUser(db, who, () => rpc(db, 'decline_league_join_request', l, asker.id)), /Only the league admin/);
+    }
+    await assert.rejects(asUser(db, null, () => rpc(db, 'list_league_join_requests', l), 'authenticated'), /Sign in first/);
+    await assert.rejects(asAnon(db, () => rpc(db, 'list_league_join_requests', l)), /permission denied/);
+    await assert.rejects(asAnon(db, () => rpcJson(db, 'approve_league_join_request', l, asker.id)), /permission denied/);
+    assert.equal(await memberCount(db, l, asker.id), 0);
+    assert.equal((await requestRows(db, l))[0].status, 'pending');
+  });
+
+  test('approving lets them in as a member, clears the request, tells them, and clears the admin\'s notice', async () => {
+    const asker = await person(db, 'ApprovedOne', { publicName: 'Approved_One' });
+    const l = await newLeague(db, admin, 'Approve league', { visibility: 'public' });
+    await asUser(db, asker, () => rpcJson(db, 'request_to_join_public_league', l));
+    assert.equal((await notices(db, admin.id, 'league_join_request')).filter((n) => n.reference_id === l).length, 1);
+
+    const r = await asUser(db, admin, () => rpcJson(db, 'approve_league_join_request', l, asker.id));
+    assert.deepEqual(r, { league_id: l, user_id: asker.id, approved: true });
+    const [m] = await q(db, `SELECT role FROM public.league_members WHERE league_id = $1 AND user_id = $2`, [l, asker.id]);
+    assert.equal(m.role, 'member');
+    assert.equal((await requestRows(db, l)).length, 0);
+    assert.equal((await asUser(db, asker, () => rpcJson(db, 'get_public_league', l))).is_member, true);
+
+    const told = await notices(db, asker.id, 'league_request_approved');
+    assert.equal(told.length, 1);
+    assert.equal(told[0].body, 'Approve league accepted your request to join');
+    assert.equal(told[0].link, `/league/${l}`);
+    assert.equal((await notices(db, admin.id, 'league_join_request')).filter((n) => n.reference_id === l).length, 0, 'nobody is waiting any more');
+  });
+
+  test('approving into a full league is refused and the request stays', async () => {
+    const first = await person(db, 'FullFirst', { publicName: 'Full_First' });
+    const second = await person(db, 'FullSecond', { publicName: 'Full_Second' });
+    const l = await newLeague(db, admin, 'Fills up', { visibility: 'public', cap: 2 });
+    await asUser(db, first, () => rpcJson(db, 'request_to_join_public_league', l));
+    await asUser(db, second, () => rpcJson(db, 'request_to_join_public_league', l));
+    await asUser(db, admin, () => rpcJson(db, 'approve_league_join_request', l, first.id));
+    await assert.rejects(asUser(db, admin, () => rpcJson(db, 'approve_league_join_request', l, second.id)), /This league is full/);
+    assert.equal(await memberCount(db, l, second.id), 0);
+    assert.deepEqual((await requestRows(db, l)).map((x) => [x.user_id, x.status]), [[second.id, 'pending']]);
+  });
+
+  test('approving is refused for someone who never asked, who was already answered, or who is suspended now', async () => {
+    const stranger = await person(db, 'NeverAsked', { publicName: 'Never_Asked' });
+    const asker = await person(db, 'SuspendedAfter', { publicName: 'Suspended_After' });
+    const l = await newLeague(db, admin, 'Refusals league', { visibility: 'public' });
+    await assert.rejects(asUser(db, admin, () => rpcJson(db, 'approve_league_join_request', l, stranger.id)), /no longer there/);
+    await assert.rejects(asUser(db, admin, () => rpc(db, 'decline_league_join_request', l, stranger.id)), /no longer there/);
+    await asUser(db, asker, () => rpcJson(db, 'request_to_join_public_league', l));
+    await q(db, `UPDATE public.profiles SET is_banned = true WHERE id = $1`, [asker.id]);
+    await assert.rejects(asUser(db, admin, () => rpcJson(db, 'approve_league_join_request', l, asker.id)), /cannot join public leagues right now/);
+    assert.equal(await memberCount(db, l, asker.id), 0);
+  });
+
+  test('declining keeps them out for 7 days (they are told when they may ask again), then they can ask again', async () => {
+    const asker = await person(db, 'DeclinedOne', { publicName: 'Declined_One' });
+    const l = await newLeague(db, admin, 'Decline league', { visibility: 'public' });
+    await asUser(db, asker, () => rpcJson(db, 'request_to_join_public_league', l));
+    await asUser(db, admin, () => rpc(db, 'decline_league_join_request', l, asker.id));
+
+    assert.equal(await memberCount(db, l, asker.id), 0);
+    assert.equal((await asUser(db, admin, () => rpc(db, 'list_league_join_requests', l))).length, 0, 'a declined request is off the admin\'s list');
+    assert.equal((await notices(db, asker.id, 'league_request_approved')).length, 0, 'a no is not announced');
+    assert.equal((await notices(db, admin.id, 'league_join_request')).filter((n) => n.reference_id === l).length, 0);
+
+    const info = await asUser(db, asker, () => rpcJson(db, 'get_public_league', l));
+    assert.equal(info.my_request, 'declined');
+    assert.ok(new Date(info.my_request_retry_at) > new Date(Date.now() + 6 * 86400000), 'asking opens up about a week from now');
+    await assert.rejects(asUser(db, asker, () => rpcJson(db, 'request_to_join_public_league', l)), /not accepted. You can ask again on/);
+    await assert.rejects(asUser(db, asker, () => rpc(db, 'cancel_league_join_request', l)).then(() => asUser(db, asker, () => rpcJson(db, 'request_to_join_public_league', l))), /not accepted/,
+      'taking the request back does not wipe a decline');
+
+    await q(db, `UPDATE public.league_join_requests SET decided_at = now() - interval '8 days' WHERE league_id = $1 AND user_id = $2`, [l, asker.id]);
+    assert.equal((await asUser(db, asker, () => rpcJson(db, 'get_public_league', l))).my_request, null);
+    const again = await asUser(db, asker, () => rpcJson(db, 'request_to_join_public_league', l));
+    assert.equal(again.status, 'pending');
+    assert.equal((await asUser(db, admin, () => rpc(db, 'list_league_join_requests', l))).length, 1);
+  });
+
+  test('decline and block: the request is gone, they can never ask again, and they are told they cannot join', async () => {
+    const asker = await person(db, 'BlockedAsker', { publicName: 'Blocked_Asker' });
+    const l = await newLeague(db, admin, 'Block league', { visibility: 'public' });
+    await asUser(db, asker, () => rpcJson(db, 'request_to_join_public_league', l));
+    await asUser(db, admin, () => rpc(db, 'decline_league_join_request', l, asker.id, true));
+    assert.equal((await requestRows(db, l)).length, 0);
+    assert.equal((await q(db, `SELECT count(*)::int AS n FROM public.league_bans WHERE league_id = $1 AND user_id = $2`, [l, asker.id]))[0].n, 1);
+    await assert.rejects(asUser(db, asker, () => rpcJson(db, 'request_to_join_public_league', l)), /You cannot join this league/);
+    assert.equal((await asUser(db, asker, () => rpcJson(db, 'get_public_league', l))).blocked_me, true);
+    assert.equal((await notices(db, admin.id, 'league_join_request')).filter((n) => n.reference_id === l).length, 0);
+  });
+
+  test('taking a request back removes it and the admin\'s notice; asking again later works', async () => {
+    const asker = await person(db, 'Changer', { publicName: 'Changed_Mind' });
+    const l = await newLeague(db, admin, 'Cancel league', { visibility: 'public' });
+    await asUser(db, asker, () => rpcJson(db, 'request_to_join_public_league', l));
+    await asUser(db, asker, () => rpc(db, 'cancel_league_join_request', l));
+    assert.equal((await requestRows(db, l)).length, 0);
+    assert.equal((await notices(db, admin.id, 'league_join_request')).filter((n) => n.reference_id === l).length, 0);
+    assert.equal((await asUser(db, asker, () => rpcJson(db, 'request_to_join_public_league', l))).status, 'pending');
+    await assert.rejects(asUser(db, null, () => rpc(db, 'cancel_league_join_request', l), 'authenticated'), /Sign in first/);
+    await assert.rejects(asAnon(db, () => rpc(db, 'cancel_league_join_request', l)), /permission denied/);
+  });
+
+  test('nobody can take back someone else\'s request', async () => {
+    const asker = await person(db, 'Keeper', { publicName: 'Keeps_Request' });
+    const other = await person(db, 'Meddler', { publicName: 'Meddles_Around' });
+    const l = await newLeague(db, admin, 'Meddle league', { visibility: 'public' });
+    await asUser(db, asker, () => rpcJson(db, 'request_to_join_public_league', l));
+    await asUser(db, other, () => rpc(db, 'cancel_league_join_request', l));
+    assert.equal((await requestRows(db, l)).length, 1);
+  });
+
+  test('the admin\'s one unread notice always shows the real number waiting, and stays one notice', async () => {
+    const l = await newLeague(db, admin, 'Many asks', { visibility: 'public' });
+    const people = [];
+    for (let i = 0; i < 3; i += 1) {
+      const p = await person(db, `Many${i}`, { publicName: `Many_${i}_Asks` });
+      people.push(p);
+      await asUser(db, p, () => rpcJson(db, 'request_to_join_public_league', l));
+    }
+    const mine = async () => (await notices(db, admin.id, 'league_join_request')).filter((n) => n.reference_id === l);
+    let n = await mine();
+    assert.equal(n.length, 1);
+    assert.equal(n[0].title, '3 requests to join Many asks');
+    assert.equal(n[0].body, 'Many_2_Asks and 2 more are waiting');
+    assert.equal(n[0].metadata.pending, 3);
+
+    await asUser(db, admin, () => rpcJson(db, 'approve_league_join_request', l, people[0].id));
+    n = await mine();
+    assert.equal(n.length, 1);
+    assert.equal(n[0].title, '2 requests to join Many asks');
+    assert.equal(n[0].is_read, false);
+
+    // Once the admin has read it, the next request is a new notice.
+    await q(db, `UPDATE public.notifications SET is_read = true WHERE user_id = $1 AND type = 'league_join_request' AND reference_id = $2`, [admin.id, l]);
+    const extra = await person(db, 'ManyExtra', { publicName: 'Many_Extra' });
+    await asUser(db, extra, () => rpcJson(db, 'request_to_join_public_league', l));
+    n = await mine();
+    assert.equal(n.length, 2);
+    assert.equal(n.filter((x) => !x.is_read).length, 1);
+    assert.equal(n.find((x) => !x.is_read).title, '3 requests to join Many asks');
+  });
+
+  test('a request ends when the person gets in another way, and when the league goes private', async () => {
+    const invited = await person(db, 'InvitedToo', { publicName: 'Invited_Too' });
+    const l = await newLeague(db, admin, 'Cleanup league', { visibility: 'public' });
+    await asUser(db, invited, () => rpcJson(db, 'request_to_join_public_league', l));
+    const [inv] = await q(db, `INSERT INTO public.league_invites (league_id, invited_by, invited_user_id) VALUES ($1, $2, $3) RETURNING id`, [l, admin.id, invited.id]);
+    await asUser(db, invited, () => rpcJson(db, 'accept_league_invite', inv.id));
+    assert.equal(await memberCount(db, l, invited.id), 1);
+    assert.equal((await requestRows(db, l)).length, 0, 'an invite makes the request pointless');
+
+    const waiting = await person(db, 'StillWaiting', { publicName: 'Still_Waiting' });
+    await asUser(db, waiting, () => rpcJson(db, 'request_to_join_public_league', l));
+    assert.equal((await requestRows(db, l)).length, 1);
+    await asUser(db, admin, () => rpcJson(db, 'set_league_visibility', l, 'private'));
+    assert.equal((await requestRows(db, l)).length, 0, 'a private league takes no requests');
+    assert.equal((await notices(db, admin.id, 'league_join_request')).filter((x) => x.reference_id === l).length, 0);
+    await assert.rejects(asUser(db, waiting, () => rpcJson(db, 'request_to_join_public_league', l)), /not open to new members/);
+  });
+
+  test('"Remove and block" also drops a request that person had waiting', async () => {
+    const asker = await person(db, 'RemovedAsker', { publicName: 'Removed_Asker' });
+    const l = await newLeague(db, admin, 'Remove-block league', { visibility: 'public' });
+    await asUser(db, asker, () => rpcJson(db, 'request_to_join_public_league', l));
+    await asUser(db, admin, () => rpc(db, 'remove_and_block_league_member', l, asker.id));
+    assert.equal((await requestRows(db, l)).length, 0);
+  });
+
+  test('people see only their own requests, with the date a declined one opens up again', async () => {
+    const a = await person(db, 'MineA', { publicName: 'Mine_A' });
+    const b = await person(db, 'MineB', { publicName: 'Mine_B' });
+    const l1 = await newLeague(db, admin, 'Mine one', { visibility: 'public' });
+    const l2 = await newLeague(db, admin, 'Mine two', { visibility: 'public' });
+    await asUser(db, a, () => rpcJson(db, 'request_to_join_public_league', l1));
+    await asUser(db, a, () => rpcJson(db, 'request_to_join_public_league', l2));
+    await asUser(db, b, () => rpcJson(db, 'request_to_join_public_league', l1));
+    await asUser(db, admin, () => rpc(db, 'decline_league_join_request', l2, a.id));
+    const mine = await asUser(db, a, () => rpc(db, 'list_my_league_requests'));
+    assert.deepEqual(mine.map((r) => [r.league_id, r.status]).sort(), [[l1, 'pending'], [l2, 'declined']].sort());
+    assert.equal(mine.find((r) => r.league_id === l1).retry_at, null);
+    assert.ok(new Date(mine.find((r) => r.league_id === l2).retry_at) > new Date());
+    assert.deepEqual((await asUser(db, b, () => rpc(db, 'list_my_league_requests'))).map((r) => r.league_id), [l1]);
+    await assert.rejects(asAnon(db, () => rpc(db, 'list_my_league_requests')), /permission denied/);
+  });
+
+  test('get_public_league: only the admin sees how many are waiting; a signed-out visitor sees none of it', async () => {
+    const asker = await person(db, 'CountAsker', { publicName: 'Count_Asker' });
+    const member = await person(db, 'CountMember', { publicName: 'Count_Member' });
+    const l = await newLeague(db, admin, 'Count league', { visibility: 'public', members: [member] });
+    await asUser(db, asker, () => rpcJson(db, 'request_to_join_public_league', l));
+    assert.equal((await asUser(db, admin, () => rpcJson(db, 'get_public_league', l))).pending_requests, 1);
+    assert.equal((await asUser(db, member, () => rpcJson(db, 'get_public_league', l))).pending_requests, null);
+    assert.equal((await asUser(db, asker, () => rpcJson(db, 'get_public_league', l))).pending_requests, null);
+    const anon = await asAnon(db, () => rpcJson(db, 'get_public_league', l));
+    assert.equal(anon.pending_requests, null);
+    assert.equal(anon.my_request, null);
+    assert.equal(anon.my_request_retry_at, null);
   });
 });
 
@@ -633,7 +918,7 @@ describe('remove_and_block_league_member', () => {
     await asUser(db, admin, () => rpc(db, 'remove_and_block_league_member', league, victim.id));
     assert.deepEqual((await q(db, `SELECT user_id FROM public.league_members WHERE league_id = $1 ORDER BY role`, [league])).map((r) => r.user_id).sort(),
       [admin.id, bystander.id].sort());
-    await assert.rejects(asUser(db, victim, () => rpcJson(db, 'join_public_league', league)), /You cannot join this league/);
+    await assert.rejects(asUser(db, victim, () => rpcJson(db, 'request_to_join_public_league', league)), /You cannot join this league/);
     assert.equal((await asUser(db, victim, () => rpcJson(db, 'get_public_league', league))).blocked_me, true, 'the blocked person is told');
     assert.equal((await asUser(db, bystander, () => rpcJson(db, 'get_public_league', league))).blocked_me, false, 'nobody else learns who is blocked');
     assert.equal((await asAnon(db, () => rpcJson(db, 'get_public_league', league))).blocked_me, false);
@@ -658,7 +943,7 @@ describe('remove_and_block_league_member', () => {
 
   test('a block follows the person only in that league', async () => {
     const other = await newLeague(db, admin, 'Another league', { visibility: 'public' });
-    await asUser(db, victim, () => rpcJson(db, 'join_public_league', other));
+    await admit(db, admin, victim, other);
     assert.equal((await q(db, `SELECT count(*)::int AS n FROM public.league_members WHERE league_id = $1 AND user_id = $2`, [other, victim.id]))[0].n, 1);
   });
 });

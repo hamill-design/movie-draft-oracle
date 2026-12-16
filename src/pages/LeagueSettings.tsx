@@ -16,6 +16,7 @@ import {
   Trash2,
   Monitor,
   Wifi,
+  UserPlus,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -40,11 +41,13 @@ import {
   useLeagueDrafts,
   useLeagueMembers,
   useLeagueActions,
+  useLeagueJoinRequests,
+  type LeagueJoinRequest,
 } from '@/hooks/useLeagues';
 import { supabase } from '@/integrations/supabase/client';
 import { useToast } from '@/hooks/use-toast';
 import { MOVIE_DRAFTER_PURPLE_SHELL } from '@/lib/pageGradients';
-import { format } from 'date-fns';
+import { format, formatDistanceToNow } from 'date-fns';
 import { cn } from '@/lib/utils';
 import { usePeopleSearch } from '@/hooks/usePeopleSearch';
 import { ActorPortrait } from '@/components/ActorPortrait';
@@ -58,7 +61,7 @@ import {
 
 // ─────────────────────────────────────────────────────────────────────────────
 
-const TAB_IDS = ['general', 'schedule', 'invite'] as const;
+const TAB_IDS = ['general', 'schedule', 'invite', 'requests'] as const;
 type TabId = (typeof TAB_IDS)[number];
 
 const NAV_ITEMS: { id: TabId; label: string }[] = [
@@ -66,6 +69,9 @@ const NAV_ITEMS: { id: TabId; label: string }[] = [
   { id: 'schedule', label: 'Schedule Draft' },
   { id: 'invite', label: 'Invite Members' },
 ];
+
+/** Only a public league has join requests. */
+const REQUESTS_NAV_ITEM: { id: TabId; label: string } = { id: 'requests', label: 'Join Requests' };
 
 type ScheduleSlice = 'filmography' | 'year' | 'alternate';
 
@@ -192,6 +198,8 @@ const LeagueSettings = () => {
     removeMember,
     removeAndBlockMember,
     inviteByUsername,
+    approveJoinRequest,
+    declineJoinRequest,
   } = useLeagueActions();
 
   const [adminProfile, setAdminProfile] = useState<{ name: string | null; email: string | null }>({
@@ -277,6 +285,43 @@ const LeagueSettings = () => {
   }, [league, leagueLoading, user, leagueId, navigate]);
 
   const isPublicLeague = league?.visibility === 'public';
+
+  // Join requests (public leagues only): who is waiting, and the answer being sent for one of them.
+  const { requests: joinRequests, loading: joinRequestsLoading, reload: reloadJoinRequests } =
+    useLeagueJoinRequests(leagueId, isPublicLeague);
+  const [answeringRequest, setAnsweringRequest] = useState<string | null>(null);
+  const [requestToBlock, setRequestToBlock] = useState<LeagueJoinRequest | null>(null);
+  // Kept apart from requestToBlock so the box still names the person while it fades out.
+  const [blockDialogOpen, setBlockDialogOpen] = useState(false);
+  const leagueIsFull = members.length >= (league?.member_cap ?? 50);
+
+  // A link to the Join Requests tab of a league that is not public (any more) lands on General.
+  useEffect(() => {
+    if (league && !isPublicLeague && activeTab === 'requests') setTab('general');
+  }, [league, isPublicLeague, activeTab, setTab]);
+
+  const answerRequest = async (r: LeagueJoinRequest, answer: 'approve' | 'decline' | 'block') => {
+    setAnsweringRequest(r.user_id);
+    const result =
+      answer === 'approve'
+        ? await approveJoinRequest(leagueId!, r.user_id)
+        : await declineJoinRequest(leagueId!, r.user_id, answer === 'block');
+    setAnsweringRequest(null);
+    setBlockDialogOpen(false);
+    if (result.ok) {
+      toast({
+        title:
+          answer === 'approve' ? `${r.public_name} is now a member.`
+          : answer === 'block' ? `${r.public_name} was declined and blocked.`
+          : `${r.public_name} was declined.`,
+      });
+      refetchMembers();
+    } else {
+      toast({ title: "Couldn't answer this request", description: result.error, variant: 'destructive' });
+    }
+    // Read the list again either way: someone may have taken their request back in the meantime.
+    reloadJoinRequests();
+  };
 
   /** Who is ticked by default: everyone in a private league; only the admin in a public one (2 to 6 are hand-picked). */
   const defaultPlayerIds = useCallback(
@@ -673,10 +718,10 @@ const LeagueSettings = () => {
           <div className="flex flex-col items-start gap-6 lg:flex-row lg:gap-8">
             <nav className="w-full lg:w-[206px] flex flex-col gap-4 shrink-0">
               <div className="flex flex-col gap-1">
-                {NAV_ITEMS.map((item) => (
+                {(isPublicLeague ? [...NAV_ITEMS, REQUESTS_NAV_ITEM] : NAV_ITEMS).map((item) => (
                   <NavButton
                     key={item.id}
-                    label={item.label}
+                    label={item.id === 'requests' && joinRequests.length > 0 ? `${item.label} (${joinRequests.length})` : item.label}
                     active={activeTab === item.id}
                     onClick={() => setTab(item.id)}
                   />
@@ -684,7 +729,7 @@ const LeagueSettings = () => {
               </div>
             </nav>
 
-            <div className="min-w-0 flex-1 space-y-6 md:space-y-8">
+            <div className="w-full min-w-0 flex-1 space-y-6 md:space-y-8">
               {activeTab === 'general' && (
                 <section {...shell}>
                   <h2 className="text-xl font-bold text-greyscale-blue-50 font-brockmann tracking-tight m-0 mb-8">
@@ -1351,8 +1396,8 @@ const LeagueSettings = () => {
                       </div>
                       {isPublicLeague && (
                         <p className="m-0 font-brockmann text-sm text-greyscale-blue-300">
-                          This league is public, so anyone signed in can also find it on the Leagues page and join
-                          with one tap. Invites still work.
+                          This league is public, so anyone signed in can also find it on the Leagues page and ask to
+                          join (you approve each request in Join Requests). An invite skips the request.
                         </p>
                       )}
 
@@ -1567,10 +1612,116 @@ const LeagueSettings = () => {
                   </section>
                 </>
               )}
+              {activeTab === 'requests' && isPublicLeague && (
+                <section
+                  className="flex w-full flex-col gap-6 rounded-card px-3 pb-8 pt-6 text-greyscale-blue-100 md:px-6"
+                  style={{ background: '#0E0E0F', boxShadow: 'var(--shadow-card-glow)' }}
+                >
+                  <HeaderIcon3
+                    title="Join Requests"
+                    icon={<UserPlus className="w-5 h-5 text-[#907AFF]" aria-hidden />}
+                  />
+                  <p className="m-0 font-brockmann text-sm text-greyscale-blue-300">
+                    People ask to join from the Leagues page or from your league page. Nobody gets in until you approve
+                    them. {members.length} of {league?.member_cap ?? 50} places are taken.
+                  </p>
+                  {leagueIsFull && joinRequests.length > 0 && (
+                    <p role="status" className="m-0 rounded bg-[#160038] p-4 font-brockmann text-sm text-greyscale-blue-100" style={{ outline: '1px solid #907AFF', outlineOffset: '-1px' }}>
+                      This league is full. Remove someone to make room before you approve more requests.
+                    </p>
+                  )}
+
+                  {joinRequestsLoading ? (
+                    <p className="m-0 font-brockmann text-sm text-greyscale-blue-300">Loading requests…</p>
+                  ) : joinRequests.length === 0 ? (
+                    <p className="m-0 font-brockmann text-sm text-greyscale-blue-300">No requests waiting right now.</p>
+                  ) : (
+                    <ul className="m-0 flex list-none flex-col gap-2 p-0">
+                      {joinRequests.map((r) => {
+                        const busy = answeringRequest === r.user_id;
+                        return (
+                          <li
+                            key={r.user_id}
+                            className="flex flex-col gap-3 rounded-[6px] px-3 py-3 font-brockmann sm:flex-row sm:items-center"
+                            style={{ background: '#1A1A1D', outline: '1px solid #2E2C32', outlineOffset: '-1px' }}
+                          >
+                            <div className="flex min-w-0 flex-1 items-center gap-3">
+                              <div
+                                className="flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-full text-sm font-semibold text-greyscale-blue-100"
+                                style={{ background: '#3B2050' }}
+                              >
+                                {r.avatar_url ? (
+                                  <img src={r.avatar_url} alt="" className="h-full w-full object-cover" />
+                                ) : (
+                                  r.public_name.charAt(0).toUpperCase()
+                                )}
+                              </div>
+                              <div className="flex min-w-0 flex-col">
+                                <span className="truncate text-sm font-medium text-greyscale-blue-100">{r.public_name}</span>
+                                <span className="text-xs text-greyscale-blue-300">
+                                  Asked {formatDistanceToNow(new Date(r.requested_at), { addSuffix: true })}
+                                </span>
+                              </div>
+                            </div>
+                            <div className="flex flex-wrap items-center gap-2">
+                              <Button
+                                type="button"
+                                disabled={answeringRequest !== null || leagueIsFull}
+                                onClick={() => void answerRequest(r, 'approve')}
+                                className="h-9 rounded-[2px] bg-[#7142FF] px-4 font-brockmann text-sm font-semibold text-[#FCFFFF] hover:bg-[#5e32e0]"
+                              >
+                                {busy ? 'Working…' : 'Approve'}
+                              </Button>
+                              <button
+                                type="button"
+                                disabled={answeringRequest !== null}
+                                onClick={() => void answerRequest(r, 'decline')}
+                                className="inline-flex h-9 items-center rounded-[2px] bg-[#1D1D1F] px-4 text-sm font-medium text-greyscale-blue-100 outline outline-1 -outline-offset-1 outline-[#666469] transition-colors hover:bg-[#252528] disabled:opacity-50"
+                              >
+                                Decline
+                              </button>
+                              <button
+                                type="button"
+                                disabled={answeringRequest !== null}
+                                onClick={() => { setRequestToBlock(r); setBlockDialogOpen(true); }}
+                                className="inline-flex h-9 items-center gap-1.5 rounded-[4px] px-3 text-xs font-medium text-red-400 transition-colors hover:bg-red-500/10 disabled:opacity-50"
+                                style={{ outline: '1px solid rgba(239,68,68,0.3)', outlineOffset: '-1px' }}
+                              >
+                                <UserMinus className="w-3 h-3" aria-hidden />
+                                Decline and block
+                              </button>
+                            </div>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  )}
+                </section>
+              )}
             </div>
           </div>
         </div>
       </div>
+
+      <AlertDialog open={blockDialogOpen} onOpenChange={(o) => !o && answeringRequest === null && setBlockDialogOpen(false)}>
+        <AlertDialogContent className="bg-[#161618] border-[#49474B] text-greyscale-blue-50">
+          <AlertDialogHeader>
+            <AlertDialogTitle>Decline and block {requestToBlock?.public_name}?</AlertDialogTitle>
+            <AlertDialogDescription>
+              Their request is removed and they can never ask to join this league again. You can still invite them later.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={() => requestToBlock && void answerRequest(requestToBlock, 'block')}
+              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+            >
+              Decline and block
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
       <AlertDialog open={!!memberToRemove} onOpenChange={(o) => !o && setMemberToRemove(null)}>
         <AlertDialogContent className="bg-[#161618] border-[#49474B] text-greyscale-blue-50">
@@ -1578,7 +1729,7 @@ const LeagueSettings = () => {
             <AlertDialogTitle>{isPublicLeague ? 'Remove and block member?' : 'Remove member?'}</AlertDialogTitle>
             <AlertDialogDescription>
               {isPublicLeague
-                ? "They will lose their place in this league and can't rejoin with the Join button. You can still invite them again later."
+                ? "They will lose their place in this league and can't ask to join again. You can still invite them later."
                 : 'They will lose access to this league and its standings history.'}
             </AlertDialogDescription>
           </AlertDialogHeader>

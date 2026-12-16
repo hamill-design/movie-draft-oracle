@@ -238,7 +238,7 @@ const LeagueCreate = () => {
                   onClick={() => setVisibility('public')}
                   icon={<Globe className="h-5 w-5" aria-hidden />}
                   title="Public"
-                  hint="Anyone signed in can find and join. Names and photos show, emails never do."
+                  hint="Anyone signed in can find it and ask to join. You approve each request. Names and photos show, emails never do."
                 />
               </div>
               {needsPublicName && (

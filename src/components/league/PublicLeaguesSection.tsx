@@ -1,10 +1,10 @@
-import { useEffect, useState, type CSSProperties } from 'react';
+import { useCallback, useEffect, useState, type CSSProperties } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { format } from 'date-fns';
 import { Trophy, Users } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { usePublicLeagues, type PublicLeagueCard } from '@/hooks/useLeagues';
-import { useJoinPublicLeague } from '@/hooks/useJoinPublicLeague';
+import { useMyLeagueRequests, usePublicLeagues, type MyLeagueRequest, type PublicLeagueCard } from '@/hooks/useLeagues';
+import { useRequestToJoinLeague } from '@/hooks/useRequestToJoinLeague';
 import { cn } from '@/lib/utils';
 
 /** How long the grey placeholder cards wait for a slow database before giving way to the empty state. */
@@ -16,15 +16,29 @@ const GRID = 'grid-cols-[repeat(auto-fill,minmax(min(100%,340px),1fr))]';
 interface LeagueTileProps {
   league: PublicLeagueCard;
   busy: boolean;
+  /** The signed-in person's own request to this league, if any. */
+  myRequest?: MyLeagueRequest;
   onJoin: (league: PublicLeagueCard) => void;
 }
 
-/** One public league: its name (opens the league), members, drafts played, and the Join button. */
-function LeagueTile({ league, busy, onJoin }: LeagueTileProps) {
+/** One public league: its name (opens the league), members, drafts played, and the Request to Join button. */
+function LeagueTile({ league, busy, myRequest, onJoin }: LeagueTileProps) {
   // The name shrinks just enough to keep its longest word on one line.
   const longestWord = league.name.split(/\s+/).reduce((max, word) => Math.max(max, word.length), 1);
   const full = league.is_full && !league.is_member;
-  const label = league.is_member ? 'Open League' : full ? 'League Full' : busy ? 'Joining…' : 'Join League';
+  const waiting = !league.is_member && myRequest?.status === 'pending';
+  const declined = !league.is_member && myRequest?.status === 'declined';
+  const label = league.is_member
+    ? 'Open League'
+    : full
+      ? 'League Full'
+      : waiting
+        ? 'Request Sent'
+        : declined
+          ? 'Not Accepted'
+          : busy
+            ? 'Sending…'
+            : 'Request to Join';
 
   return (
     <li className="flex w-full flex-col gap-6 rounded-xl border border-[#49474B] bg-[#1D1D1F] p-6">
@@ -59,7 +73,7 @@ function LeagueTile({ league, busy, onJoin }: LeagueTileProps) {
 
       <Button
         onClick={() => onJoin(league)}
-        disabled={busy || full}
+        disabled={busy || full || waiting || declined}
         className="mt-auto h-12 w-full rounded-[2px] bg-[#7142FF] px-[18px] py-3 font-brockmann text-base font-semibold tracking-[0.32px] text-[#FCFFFF] hover:bg-[#5e32e0]"
       >
         {label}
@@ -75,14 +89,17 @@ interface PublicLeaguesSectionProps {
 }
 
 /**
- * "Public leagues" on the /league page: leagues anyone signed in can join. Loads after the page, in the browser only
+ * "Public leagues" on the /league page: leagues anyone signed in can ask to join. Loads after the page, in the browser only
  * (never in the build-time prerender, so the page Google reads stays the marketing text).
  */
 export function PublicLeaguesSection({ onCreate, className }: PublicLeaguesSectionProps) {
   const navigate = useNavigate();
   const { leagues } = usePublicLeagues();
   const [gaveUp, setGaveUp] = useState(false);
-  const { join, busyId, prompt } = useJoinPublicLeague('/league', (leagueId) => navigate(`/league/${leagueId}`));
+  const { requests: myRequests, reload: reloadMyRequests } = useMyLeagueRequests();
+  // After asking, the card says "Request Sent" (the list of my requests is read again).
+  const onRequested = useCallback(() => { void reloadMyRequests(); }, [reloadMyRequests]);
+  const { request, busyId, prompt } = useRequestToJoinLeague('/league', onRequested);
 
   useEffect(() => {
     const id = setTimeout(() => setGaveUp(true), PATIENCE_MS);
@@ -96,7 +113,7 @@ export function PublicLeaguesSection({ onCreate, className }: PublicLeaguesSecti
 
   const open = (league: PublicLeagueCard) => {
     if (league.is_member) navigate(`/league/${league.league_id}`);
-    else join(league.league_id);
+    else request(league.league_id);
   };
 
   return (
@@ -106,7 +123,7 @@ export function PublicLeaguesSection({ onCreate, className }: PublicLeaguesSecti
           Public leagues
         </h2>
         <p className="m-0 font-brockmann text-sm text-greyscale-blue-300">
-          Open to anyone signed in. Members show by their public name and photo; emails never show.
+          Anyone signed in can ask to join, and the league admin lets people in. Members show by their public name and photo; emails never show.
         </p>
       </div>
 
@@ -134,7 +151,13 @@ export function PublicLeaguesSection({ onCreate, className }: PublicLeaguesSecti
       ) : (
         <ul className={cn('m-0 grid list-none gap-4 p-0', GRID)}>
           {shown.map((league) => (
-            <LeagueTile key={league.league_id} league={league} busy={busyId === league.league_id} onJoin={open} />
+            <LeagueTile
+              key={league.league_id}
+              league={league}
+              busy={busyId === league.league_id}
+              myRequest={myRequests[league.league_id]}
+              onJoin={open}
+            />
           ))}
         </ul>
       )}

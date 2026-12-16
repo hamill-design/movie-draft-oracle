@@ -182,7 +182,7 @@ const LeagueHub = () => {
                   Whoever creates the league is its <strong>admin</strong> — they can schedule drafts, rename
                   the league, and manage members. Leagues are invite-only by default: the admin invites people by
                   email, and they join with one click from the invite. An admin can also make a league
-                  <strong> public</strong>, so anyone signed in can find it and join with one tap.
+                  <strong> public</strong>, so anyone signed in can find it and ask to join; the admin approves each request.
                 </p>
               </div>
             </section>

@@ -17,7 +17,7 @@ const COPY: Record<SignInReason, { title: string; text: string }> = {
   'quick-play': { title: 'Sign in to play', text: 'Quick Play drops you into a live game, or opens one for other players to join.' },
   join: { title: 'Sign in to join this game', text: 'Take a seat and draft against other movie fans.' },
   open: { title: 'Sign in to open your game to the public', text: 'Anyone can jump in once it is open, and you decide when to start.' },
-  league: { title: 'Sign in to join this league', text: 'Join the league, draft with its members and climb the standings.' },
+  league: { title: 'Sign in to ask to join this league', text: 'Send a request and the league admin decides. Once you are in, you draft with its members and climb the standings.' },
   invite: { title: 'Sign in to take your seat', text: 'You have been invited to a game. It takes a minute to sign in or create an account.' },
   general: { title: 'Sign in to play', text: 'Join games, start your own and earn points on the leaderboard.' },
 };

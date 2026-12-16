@@ -52,8 +52,30 @@ export interface PublicLeagueInfo {
   created_at: string;
   made_public_at: string | null;
   is_member: boolean;
-  /** The admin removed this person and blocked them from the Join button. */
+  /** The admin removed this person and blocked them from asking to join. */
   blocked_me: boolean;
+  /** Has the signed-in person asked to join? 'declined' means the admin said no and asking is closed for a week. */
+  my_request: 'pending' | 'declined' | null;
+  /** When a declined person may ask again. */
+  my_request_retry_at: string | null;
+  /** Only given to the league admin: how many people are waiting to be let in. */
+  pending_requests: number | null;
+}
+
+/** One of the signed-in person's own join requests (what list_my_league_requests returns). */
+export interface MyLeagueRequest {
+  league_id: string;
+  status: 'pending' | 'declined';
+  /** For a declined request: when asking opens up again. */
+  retry_at: string | null;
+}
+
+/** Someone waiting to be let into a league (what list_league_join_requests returns, to the admin only). */
+export interface LeagueJoinRequest {
+  user_id: string;
+  public_name: string;
+  avatar_url: string | null;
+  requested_at: string;
 }
 
 /** What the league actions answer: worked, or the plain-English reason it did not (written by the database). */
@@ -282,6 +304,45 @@ export const usePublicLeague = (leagueId: string | undefined) => {
   }, [load]);
 
   return { info, loading, refetch: load };
+};
+
+/** The signed-in person's own join requests, by league id. Empty when signed out. */
+export const useMyLeagueRequests = () => {
+  const { user } = useAuth();
+  const [requests, setRequests] = useState<Record<string, MyLeagueRequest>>({});
+
+  const load = useCallback(async () => {
+    if (!user) { setRequests({}); return; }
+    const { data, error } = await (supabase as any).rpc('list_my_league_requests');
+    setRequests(
+      error || !Array.isArray(data)
+        ? {}
+        : Object.fromEntries((data as MyLeagueRequest[]).map((r) => [r.league_id, r])),
+    );
+  }, [user]);
+
+  useEffect(() => { load(); }, [load]);
+  return { requests, reload: load };
+};
+
+/** League admin only: who is waiting to be let in, oldest first. Names and photos, never emails. */
+export const useLeagueJoinRequests = (leagueId: string | undefined, enabled: boolean) => {
+  const [requests, setRequests] = useState<LeagueJoinRequest[]>([]);
+  const [loading, setLoading] = useState(true);
+
+  const load = useCallback(async () => {
+    if (!leagueId || !enabled) { setRequests([]); setLoading(false); return; }
+    const { data, error } = await (supabase as any).rpc('list_league_join_requests', { p_league: leagueId });
+    setRequests(error || !Array.isArray(data) ? [] : (data as LeagueJoinRequest[]));
+    setLoading(false);
+  }, [leagueId, enabled]);
+
+  useEffect(() => {
+    setLoading(true);
+    load();
+  }, [load]);
+
+  return { requests, loading, reload: load };
 };
 
 /** What get_public_league_drafts returns for one draft. */
@@ -736,10 +797,28 @@ export const useLeagueActions = () => {
     return league as League;
   };
 
-  /** Join a public league with one tap. The database refuses (with a plain-English reason) if you can't. */
-  const joinPublicLeague = async (leagueId: string): Promise<LeagueActionResult> => {
-    const { error } = await (supabase as any).rpc('join_public_league', { p_league: leagueId });
-    return error ? { ok: false, error: error.message || 'Could not join this league.' } : { ok: true };
+  /** Ask to join a public league (one tap). The admin decides. The database refuses, with a plain-English reason, if you can't. */
+  const requestToJoinPublicLeague = async (leagueId: string): Promise<LeagueActionResult> => {
+    const { error } = await (supabase as any).rpc('request_to_join_public_league', { p_league: leagueId });
+    return error ? { ok: false, error: error.message || 'Could not send your request.' } : { ok: true };
+  };
+
+  /** Take back a request that is still waiting. */
+  const cancelJoinRequest = async (leagueId: string): Promise<LeagueActionResult> => {
+    const { error } = await (supabase as any).rpc('cancel_league_join_request', { p_league: leagueId });
+    return error ? { ok: false, error: error.message || 'Could not cancel your request.' } : { ok: true };
+  };
+
+  /** Admin only: let someone who asked into the league. */
+  const approveJoinRequest = async (leagueId: string, userId: string): Promise<LeagueActionResult> => {
+    const { error } = await (supabase as any).rpc('approve_league_join_request', { p_league: leagueId, p_user: userId });
+    return error ? { ok: false, error: error.message || 'Could not approve this request.' } : { ok: true };
+  };
+
+  /** Admin only: say no. With block = true they can never ask this league again. */
+  const declineJoinRequest = async (leagueId: string, userId: string, block = false): Promise<LeagueActionResult> => {
+    const { error } = await (supabase as any).rpc('decline_league_join_request', { p_league: leagueId, p_user: userId, p_block: block });
+    return error ? { ok: false, error: error.message || 'Could not decline this request.' } : { ok: true };
   };
 
   /** Admin only: make a league public or private again. Going public checks the league's name and your public name. */
@@ -748,7 +827,7 @@ export const useLeagueActions = () => {
     return error ? { ok: false, error: error.message || 'Could not change who can join.' } : { ok: true };
   };
 
-  /** Admin only: remove a member of a public league and stop them rejoining with the Join button. */
+  /** Admin only: remove a member of a public league and stop them asking to join again. */
   const removeAndBlockMember = async (leagueId: string, userId: string): Promise<LeagueActionResult> => {
     const { error } = await (supabase as any).rpc('remove_and_block_league_member', { p_league: leagueId, p_user: userId });
     return error ? { ok: false, error: error.message || 'Could not remove this member.' } : { ok: true };
@@ -854,7 +933,8 @@ export const useLeagueActions = () => {
 
   return {
     createLeague, updateLeagueName,
-    joinPublicLeague, setLeagueVisibility, removeAndBlockMember,
+    requestToJoinPublicLeague, cancelJoinRequest, approveJoinRequest, declineJoinRequest,
+    setLeagueVisibility, removeAndBlockMember,
     addDraftToLeague, removeDraftFromLeague, scheduleDraft, removeScheduledDraft, updateScheduledDraft,
     inviteByUsername, removeMember,
     acceptInvite, declineInvite, acceptInviteByToken,

@@ -620,10 +620,11 @@ export const PUBLIC_LEAGUE_MIGRATIONS = {
   A: '20261214100000_public_leagues_foundation.sql',
   B: '20261214110000_public_leagues_identity.sql',
   C: '20261214120000_public_leagues_drafts_chat.sql',
+  D: '20261215100000_public_leagues_join_requests.sql',
 };
 
-/** Load the public leagues migrations (default: all three, in order). */
-export async function loadPublicLeagues(db, steps = ['A', 'B', 'C']) {
+/** Load the public leagues migrations (default: all four, in order). */
+export async function loadPublicLeagues(db, steps = ['A', 'B', 'C', 'D']) {
   for (const s of steps) await db.exec(readMigration(PUBLIC_LEAGUE_MIGRATIONS[s]));
   // Test-the-tests hook: break something on purpose, then confirm the tests notice.
   if (process.env.MUTATE_LEAGUES_SQL) await db.exec(process.env.MUTATE_LEAGUES_SQL);
