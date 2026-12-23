@@ -1,5 +1,3 @@
-import type { LeagueStanding } from '@/hooks/useLeagues';
-
 export type DraftParticipantRow = { draft_id: string; user_id: string | null; participant_name: string; status?: 'invited' | 'joined' | 'left' };
 export type DraftPickRow = { draft_id: string; player_name: string; calculated_score: number | null };
 
@@ -9,7 +7,7 @@ export type LeagueDraftMetricPack = {
   contributionByUserId: Record<string, number>;
 };
 
-/** Aggregate picks + participants into per-draft metrics for placement + league rank delta. */
+/** Aggregate picks + participants into per-draft metrics: how many played, and a placement for drafts without a par. */
 export function buildLeagueDraftMetrics(
   draftId: string,
   picks: DraftPickRow[],
@@ -60,37 +58,6 @@ export function draftPlacementRank(
   return idx >= 0 ? idx + 1 : null;
 }
 
-/** F1-style league points for a draft finish (matches DB standings view). */
-export function f1PositionPoints(finishRank: number): number {
-  if (finishRank === 1) return 10;
-  if (finishRank === 2) return 7;
-  if (finishRank === 3) return 5;
-  if (finishRank === 4) return 3;
-  if (finishRank === 5) return 2;
-  return 1;
-}
-
-/** League points earned per authenticated member for one completed draft. */
-export function draftLeaguePointsByUserId(
-  draftId: string,
-  participants: DraftParticipantRow[],
-  byParticipantName: Record<string, number>,
-): Record<string, number> {
-  const sorted = Object.entries(byParticipantName).sort(
-    (a, b) => b[1] - a[1] || a[0].localeCompare(b[0]),
-  );
-  const rankByName = new Map(sorted.map(([name], index) => [name, index + 1]));
-  const points: Record<string, number> = {};
-
-  for (const p of participants) {
-    if (p.draft_id !== draftId || !p.user_id) continue;
-    const rank = rankByName.get(p.participant_name);
-    if (rank) points[p.user_id] = f1PositionPoints(rank);
-  }
-
-  return points;
-}
-
 export function placementOrdinalLabel(rank: number): string {
   if (rank === 1) return 'First Place';
   if (rank === 2) return 'Second Place';
@@ -106,55 +73,4 @@ export function placementOrdinalLabel(rank: number): string {
     }
   })();
   return `${rank}${suffix} Place`;
-}
-
-/** Competition rank with ties (e.g. 1, 1, 3) by total_score then raw_score. */
-export function tieRanksForStandings(
-  standings: Pick<LeagueStanding, 'total_score' | 'raw_score'>[],
-): number[] {
-  const ranks: number[] = [];
-  for (let i = 0; i < standings.length; i++) {
-    if (i === 0) {
-      ranks.push(1);
-      continue;
-    }
-    const prev = standings[i - 1];
-    const curr = standings[i];
-    if (curr.total_score === prev.total_score && curr.raw_score === prev.raw_score) {
-      ranks.push(ranks[i - 1]);
-    } else {
-      ranks.push(i + 1);
-    }
-  }
-  return ranks;
-}
-
-/**
- * How many league rank positions the user moved up (positive) or down (negative)
- * after this draft, vs standings if this draft's scores were excluded.
- */
-export function computeLeagueRankDelta(
-  standings: LeagueStanding[],
-  contributionByUserId: Record<string, number>,
-  currentUserId: string | undefined,
-): number | null {
-  if (!currentUserId || standings.length === 0) return null;
-  const me = standings.find(s => s.user_id === currentUserId);
-  if (!me) return null;
-  if (!Object.prototype.hasOwnProperty.call(contributionByUserId, currentUserId)) {
-    return null;
-  }
-
-  const adjusted = standings.map(s => ({
-    user_id: s.user_id,
-    adj: s.total_score - (contributionByUserId[s.user_id] ?? 0),
-  }));
-  adjusted.sort((a, b) => {
-    if (b.adj !== a.adj) return b.adj - a.adj;
-    return a.user_id.localeCompare(b.user_id);
-  });
-  const oldIndex = adjusted.findIndex(x => x.user_id === currentUserId);
-  if (oldIndex < 0) return null;
-  const oldRank = oldIndex + 1;
-  return oldRank - me.rank;
 }

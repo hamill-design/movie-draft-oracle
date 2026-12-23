@@ -13,16 +13,17 @@ import { useAuth } from '@/contexts/AuthContext';
 import { useToast } from '@/hooks/use-toast';
 import {
   useLeague, useLeagueMembers, useLeagueStandings, useLeagueSeasonStandings,
-  useLeagueDrafts, useLeagueQuarters, useLeagueActions, usePendingLeagueInvites,
+  useLeagueDrafts, useLeagueQuarters, useLeagueActions, usePendingLeagueInvites, useLeagueDraftResults,
   usePublicLeague, usePublicLeagueDrafts,
   type LeagueStanding, type LeagueDraftEntry,
 } from '@/hooks/useLeagues';
 import { useRequestToJoinLeague } from '@/hooks/useRequestToJoinLeague';
-import { ReportLeagueButton } from '@/components/league/ReportLeagueButton';
+import { SlidingTabs } from '@/components/SlidingTabs';
 import {
   type Quarter, getQuarter, currentQuarter, quarterId, parseQuarterId, quarterLabel, quartersEqual,
 } from '@/lib/seasons';
 import LeagueStandingsChart from '@/components/league/LeagueStandingsChart';
+import { IdentityAvatar } from '@/components/league/LeagueSetupSection';
 import LeagueMessageBoard from '@/components/league/LeagueMessageBoard';
 import { LeagueDraftCard } from '@/components/league/LeagueDraftCard';
 import { ScheduledDraftDetailModal } from '@/components/league/ScheduledDraftDetailModal';
@@ -37,11 +38,10 @@ import { supabase } from '@/integrations/supabase/client';
 import {
   buildLeagueDraftMetrics,
   draftPlacementRank,
-  draftLeaguePointsByUserId,
-  tieRanksForStandings,
   type LeagueDraftMetricPack,
   type DraftParticipantRow,
 } from '@/lib/leagueDraftMetrics';
+import { formatLeagueNumber, standingRanks, waitingLabel } from '@/lib/leagueScore';
 import { HomeDraftSection } from '@/components/home/HomeDraftSection';
 
 const DRAFT_TYPE_LABELS: Record<string, string> = {
@@ -95,24 +95,32 @@ function isMainTab(value: string | null): value is MainTab {
   return !!value && (MAIN_TABS as readonly string[]).includes(value);
 }
 
-/** Matches FinalScores pill tabs: gap-px separators, single outer border — avoids uneven inner outlines on rounded hull. */
-const LEAGUE_MAIN_TAB_SEGMENT_CLASS =
-  'min-w-0 flex-1 shrink basis-0 md:min-w-[127px] md:w-[127px] md:max-w-[127px] md:shrink-0 md:grow-0 md:basis-[127px]';
-const LEAGUE_MAIN_TAB_BUTTON_CLASS =
-  'min-h-0 rounded-none border-0 px-6 py-3 font-brockmann text-sm font-medium leading-5 text-[var(--Text-Primary,#FCFFFF)] shadow-none ring-0 ring-offset-0 outline-none transition-colors focus-visible:ring-2 focus-visible:ring-[#7142FF] focus-visible:ring-offset-2 focus-visible:ring-offset-[#0E0E0F]';
-
 // ── Standing row (dashboard spec) ─────────────────────────────────────────────
-const StandingRow: React.FC<{ s: LeagueStanding; rank: number; isYou?: boolean }> = ({
+const StandingRow: React.FC<{ s: LeagueStanding; rank: number | null; isYou?: boolean }> = ({
   s, rank: r, isYou,
 }) => {
-  // total_score = F1 position points (integer); raw_score = movie score tiebreaker
-  const scoreStr = String(s.total_score);
-  const subline =
-    `${s.draft_count} ${s.draft_count === 1 ? 'draft' : 'drafts'} · ${s.raw_score.toFixed(1)} movie score`;
+  // The big number is the average plus/minus against par (docs/league-scoring-plan.md); wins are a side stat.
+  const scored = s.league_number != null;
+  const scoreStr = scored ? formatLeagueNumber(Number(s.league_number)) : '—';
+  const scoring = s.scoring_count > 0 ? `${s.scoring_count} scoring` : null;
+  const subline = [
+    s.draft_count > 0 ? `${s.draft_count} ${s.draft_count === 1 ? 'draft' : 'drafts'}` : 'No scored drafts yet',
+    s.draft_count > 0 ? `${s.wins} ${s.wins === 1 ? 'win' : 'wins'}` : null,
+    scoring,
+  ].filter(Boolean).join(' · ');
 
   let rankBadge: React.ReactNode;
 
-  if (r === 1) {
+  if (r == null) {
+    rankBadge = (
+      <div
+        className="flex size-8 shrink-0 items-center justify-center rounded-full text-base font-bold leading-6 text-greyscale-blue-400 outline outline-1 -outline-offset-1 outline-[#49474B] font-brockmann"
+        aria-hidden
+      >
+        –
+      </div>
+    );
+  } else if (r === 1) {
     rankBadge = (
       <div
         className="flex size-8 shrink-0 items-center justify-center rounded-full bg-[#FFD60A] text-base font-bold leading-6 text-[#1D1D1F] outline outline-2 -outline-offset-2 outline-[#FFF2B2] font-brockmann tabular-nums"
@@ -171,10 +179,10 @@ const StandingRow: React.FC<{ s: LeagueStanding; rank: number; isYou?: boolean }
         <p className={subClass}>{subline}</p>
       </div>
       <div className="shrink-0 text-right">
-        <p className={scoreClass}>{scoreStr}</p>
-        <p className="text-xs font-brockmann m-0 text-greyscale-blue-400">
-          pts
-        </p>
+        <p className={cn(scoreClass, !scored && 'text-greyscale-blue-400')}>{scoreStr}</p>
+        {scored && s.provisional && (
+          <p className="text-xs font-brockmann m-0 text-greyscale-blue-400">Provisional</p>
+        )}
       </div>
     </div>
   );
@@ -184,7 +192,7 @@ const SeasonStandingRows: React.FC<{
   standings: LeagueStanding[];
   currentUserId?: string;
 }> = ({ standings, currentUserId }) => {
-  const tieRanks = useMemo(() => tieRanksForStandings(standings), [standings]);
+  const ranks = useMemo(() => standingRanks(standings), [standings]);
 
   if (!standings.length) {
     return (
@@ -203,10 +211,15 @@ const SeasonStandingRows: React.FC<{
         <StandingRow
           key={s.user_id}
           s={s}
-          rank={tieRanks[i]}
+          rank={ranks[i]}
           isYou={s.user_id === currentUserId}
         />
       ))}
+      {standings.some((s) => s.provisional && s.league_number != null) && (
+        <p className="m-0 text-xs font-brockmann text-greyscale-blue-400">
+          Provisional players have picked fewer than 20 movies here, and are listed below players who have.
+        </p>
+      )}
     </div>
   );
 };
@@ -228,7 +241,9 @@ const LeaguePage = () => {
 
   // Public leagues: anyone can read them. A visitor who is not a member gets a read-only view with a Request to Join button.
   const isPublic = league?.visibility === 'public';
-  const isMember = members.some((m) => m.user_id === user?.id) || !!publicInfo?.is_member;
+  // The admin counts as a member whatever the lists say, so they are never asked to join their own league.
+  const isMember =
+    members.some((m) => m.user_id === user?.id) || !!publicInfo?.is_member || (!!user && league?.admin_id === user.id);
   const showPublicView = isPublic && !isMember;
   const { drafts: strangerDrafts, loading: strangerDraftsLoading } = usePublicLeagueDrafts(leagueId, showPublicView);
   const drafts = showPublicView ? strangerDrafts : memberDrafts;
@@ -251,8 +266,9 @@ const LeaguePage = () => {
     const initialTab = searchParams.get('tab');
     return isMainTab(initialTab) ? initialTab : 'standings';
   });
-  // Chat is off in public leagues, so there is no Messages tab (and a ?tab=messages link lands on Standings).
-  const visibleTabs = MAIN_TABS.filter((t) => !(isPublic && t === 'messages'));
+  // The message board is for members only: a visitor to a public league has no Messages tab
+  // (and a ?tab=messages link lands on Standings).
+  const visibleTabs = MAIN_TABS.filter((t) => !(showPublicView && t === 'messages'));
   const mainTab: MainTab = visibleTabs.includes(mainTabState) ? mainTabState : 'standings';
   const [selectedQuarterId, setSelectedQuarterId] = useState<string>(() => quarterId(currentQuarter()));
   const [showNewDraftFlow, setShowNewDraftFlow] = useState(false);
@@ -298,6 +314,9 @@ const LeaguePage = () => {
   const { standings: seasonStandings, loading: seasonLoading } = useLeagueSeasonStandings(
     leagueId, effectiveQuarter,
   );
+
+  // For someone who isn't in a public league: everyone's public picture, whichever season is showing.
+  const { standings: publicStandings } = useLeagueStandings(showPublicView ? leagueId : undefined);
 
   const standings = effectiveQuarter ? seasonStandings : allTimeStandings;
   const standingsLoading = effectiveQuarter ? seasonLoading : allTimeLoading;
@@ -401,6 +420,17 @@ const LeaguePage = () => {
         .sort()
         .join(','),
     [drafts],
+  );
+
+  // Each member's number and place per draft. Read again when a draft joins the league or one of them finishes.
+  const finishedDraftsKey = useMemo(
+    () => drafts.filter(d => d.draft_id && draftKind(d) === 'completed').map(d => d.draft_id as string).sort().join(','),
+    [drafts],
+  );
+  const draftResults = useLeagueDraftResults(leagueId, `${linkedDraftIdsKey}|${finishedDraftsKey}`);
+  const myResults = useMemo(
+    () => new Map(draftResults.filter(r => r.user_id === user?.id).map(r => [r.draft_id, r])),
+    [draftResults, user?.id],
   );
 
   const [draftPickData, setDraftPickData] = useState<{
@@ -656,18 +686,30 @@ const LeaguePage = () => {
     }
   };
 
-  const joinBlockedReason = publicInfo?.blocked_me
-    ? "You can't join this league."
-    : null;
   // The visitor's request: waiting for the admin, or turned down (asking is closed for a week).
   const requestWaiting = publicInfo?.my_request === 'pending';
   const requestDeclined = publicInfo?.my_request === 'declined';
   const requestButtonLabel =
     busyId !== null ? 'Sending…'
+    : publicInfo?.blocked_me ? "Can't Join"
     : publicInfo?.is_full ? 'League Full'
     : requestWaiting ? 'Request Sent'
     : requestDeclined ? 'Not Accepted'
     : 'Request to Join';
+  // Hover note on a declined request: when asking opens up again.
+  const requestDeclinedTitle =
+    requestDeclined && publicInfo?.my_request_retry_at
+      ? `You can ask again on ${format(new Date(publicInfo.my_request_retry_at), 'MMM d')}`
+      : undefined;
+  // Who runs the league. A public league shows the admin's public name; a private one shows their name to its members.
+  const adminName = isPublic
+    ? (publicInfo?.admin_name ?? null)
+    : (members.find((m) => m.user_id === league.admin_id)?.profile?.name ?? null);
+  // Their picture: members read it from the member list, everyone else from the public standings.
+  const adminPhoto =
+    members.find((m) => m.user_id === league.admin_id)?.profile?.avatar_url
+    ?? publicStandings.find((s) => s.user_id === league.admin_id)?.photo_url
+    ?? null;
   // The admin: how many people are waiting to be let in.
   const waitingRequests = isPublic && isAdmin ? (publicInfo?.pending_requests ?? 0) : 0;
 
@@ -710,15 +752,10 @@ const LeaguePage = () => {
                   </p>
                 )}
                 {showPublicView && publicInfo ? (
-                  <div className="flex flex-col gap-1">
-                    <p className="m-0 text-xl font-medium leading-7 text-greyscale-blue-100">
-                      {publicInfo.member_count} of {publicInfo.member_cap} members · {publicInfo.drafts_played}{' '}
-                      {publicInfo.drafts_played === 1 ? 'draft' : 'drafts'} played
-                    </p>
-                    {publicInfo.admin_name && (
-                      <p className="m-0 text-sm font-normal leading-5 text-[#BDC3C2]">Run by {publicInfo.admin_name}</p>
-                    )}
-                  </div>
+                  <p className="m-0 text-xl font-medium leading-7 text-greyscale-blue-100">
+                    {publicInfo.member_count} of {publicInfo.member_cap} members · {publicInfo.drafts_played}{' '}
+                    {publicInfo.drafts_played === 1 ? 'draft' : 'drafts'} played
+                  </p>
                 ) : (
                   <p className="m-0 text-xl font-medium leading-7 text-greyscale-blue-100">
                     {isPublic ? `${members.length} of ${memberCap} members` : `${members.length} ${members.length === 1 ? 'member' : 'members'}`}
@@ -726,49 +763,39 @@ const LeaguePage = () => {
                     {drafts.length} {drafts.length === 1 ? 'draft' : 'drafts'}
                   </p>
                 )}
+                {adminName && (
+                  <div className="-mt-1 flex items-center gap-2">
+                    <span className="text-sm font-normal leading-5 text-[#BDC3C2]">Admin</span>
+                    <span className="flex min-w-0 items-center gap-2 rounded-full bg-[var(--UI-Primary,#1D1D1F)] py-1.5 pl-2 pr-4 outline outline-1 outline-offset-[-1px] outline-[#49474B]">
+                      <IdentityAvatar name={adminName} avatarUrl={adminPhoto} />
+                      <span className="truncate text-sm font-medium leading-5 text-greyscale-blue-100">{adminName}</span>
+                    </span>
+                  </div>
+                )}
               </div>
               {showPublicView && (
-                <div className="flex shrink-0 flex-col items-end gap-2 self-end md:self-auto">
-                  <div className="flex items-center gap-2">
+                // On a phone the button gets its own full-width row under the text (it would squeeze the text otherwise).
+                <div className="flex w-full shrink-0 flex-col items-stretch gap-2 md:w-auto md:items-end md:self-auto">
+                  {/* The button says where things stand, so there is no sentence under it. */}
+                  <button
+                    type="button"
+                    onClick={() => request(leagueId!)}
+                    disabled={busyId !== null || !!publicInfo?.blocked_me || !!publicInfo?.is_full || requestWaiting || requestDeclined}
+                    title={requestDeclinedTitle}
+                    className="inline-flex h-12 w-full items-center justify-center rounded-[2px] bg-[#7142FF] px-6 text-center font-brockmann text-base font-semibold leading-6 tracking-[0.32px] text-[#FCFFFF] transition-colors hover:bg-[#5e32e0] disabled:pointer-events-none disabled:opacity-50 md:w-auto"
+                  >
+                    {requestButtonLabel}
+                  </button>
+                  {requestWaiting && (
                     <button
                       type="button"
-                      onClick={() => request(leagueId!)}
-                      disabled={busyId !== null || !!joinBlockedReason || !!publicInfo?.is_full || requestWaiting || requestDeclined}
-                      className="inline-flex h-12 items-center justify-center rounded-[2px] bg-[#7142FF] px-6 text-center font-brockmann text-base font-semibold leading-6 tracking-[0.32px] text-[#FCFFFF] transition-colors hover:bg-[#5e32e0] disabled:pointer-events-none disabled:opacity-50"
+                      onClick={() => void cancel(leagueId!)}
+                      disabled={busyId !== null}
+                      className="self-center border-0 bg-transparent p-0 font-brockmann text-xs font-semibold leading-4 text-[#BCB2FF] underline underline-offset-2 hover:text-white disabled:opacity-50 md:self-end"
                     >
-                      {requestButtonLabel}
+                      Cancel request
                     </button>
-                    {user && !isAdmin && (
-                      <ReportLeagueButton leagueName={league.name} adminId={league.admin_id} />
-                    )}
-                  </div>
-                  {requestWaiting && (
-                    <p className="m-0 flex max-w-[280px] flex-wrap items-center justify-end gap-x-2 text-right text-xs leading-4 text-[#BDC3C2]">
-                      <span>{publicInfo?.admin_name ? `${publicInfo.admin_name} will see your request.` : 'The league admin will see your request.'}</span>
-                      <button
-                        type="button"
-                        onClick={() => void cancel(leagueId!)}
-                        disabled={busyId !== null}
-                        className="border-0 bg-transparent p-0 font-brockmann text-xs font-semibold leading-4 text-[#BCB2FF] underline underline-offset-2 hover:text-white disabled:opacity-50"
-                      >
-                        Cancel request
-                      </button>
-                    </p>
                   )}
-                  {requestDeclined && (
-                    <p className="m-0 max-w-[260px] text-right text-xs leading-4 text-[#BDC3C2]">
-                      Your last request was not accepted.
-                      {publicInfo?.my_request_retry_at ? ` You can ask again on ${format(new Date(publicInfo.my_request_retry_at), 'MMM d')}.` : ''}
-                    </p>
-                  )}
-                  {joinBlockedReason && (
-                    <p className="m-0 max-w-[260px] text-right text-xs leading-4 text-[#BDC3C2]">{joinBlockedReason}</p>
-                  )}
-                </div>
-              )}
-              {isPublic && isMember && !isAdmin && (
-                <div className="flex shrink-0 items-center gap-2 self-end md:self-auto">
-                  <ReportLeagueButton leagueName={league.name} adminId={league.admin_id} />
                 </div>
               )}
               {waitingRequests > 0 && (
@@ -829,33 +856,15 @@ const LeaguePage = () => {
             </div>
           )}
 
-          {/* Pill tabs + draft actions */}
+          {/* Tabs + draft actions */}
           <div className="flex w-full flex-col gap-4 md:flex-row md:flex-wrap md:items-center md:justify-between">
-            <div
-              role="tablist"
-              aria-label="League sections"
-              className="flex h-auto w-full min-w-0 items-start justify-start gap-px overflow-hidden rounded-full border border-solid border-[var(--Item-Stroke,#49474B)] bg-[var(--Item-Stroke,#49474B)] p-0 shadow-none md:w-fit"
-            >
-              {visibleTabs.map((key) => (
-                <button
-                  key={key}
-                  id={`league-tab-${key}`}
-                  type="button"
-                  role="tab"
-                  aria-selected={mainTab === key}
-                  onClick={() => setMainTab(key)}
-                  className={cn(
-                    LEAGUE_MAIN_TAB_SEGMENT_CLASS,
-                    LEAGUE_MAIN_TAB_BUTTON_CLASS,
-                    mainTab === key
-                      ? 'bg-[var(--Brand-Primary,#7142FF)] text-[var(--Text-Primary,#FCFFFF)]'
-                      : 'bg-[var(--UI-Primary,#1D1D1F)] text-[var(--Text-Primary,#FCFFFF)]',
-                  )}
-                >
-                  {MAIN_TAB_LABELS[key]}
-                </button>
-              ))}
-            </div>
+            <SlidingTabs
+              ariaLabel="League sections"
+              idPrefix="league-tab"
+              tabs={visibleTabs.map((key) => [key, MAIN_TAB_LABELS[key]] as const)}
+              value={mainTab}
+              onChange={setMainTab}
+            />
 
             <div className="flex flex-wrap items-center gap-3">
               {isAdmin && (
@@ -944,14 +953,12 @@ const LeaguePage = () => {
                 <>
                   <SeasonStandingRows standings={standings} currentUserId={user?.id} />
                   {standings.length > 0 && completed.length > 0 && (
-                    <div className="w-full border-t border-white/10 pt-6">
-                      <LeagueStandingsChart
-                        standings={standings}
-                        completedDrafts={completed}
-                        draftPickData={draftPickData}
-                        specDraftData={specDraftData}
-                      />
-                    </div>
+                    <LeagueStandingsChart
+                      standings={standings}
+                      completedDrafts={completed}
+                      results={draftResults}
+                      specDraftData={specDraftData}
+                    />
                   )}
                 </>
               )}
@@ -1074,7 +1081,6 @@ const LeaguePage = () => {
                           // start_league_scheduled_draft always keeps these two in sync.
                           isMultiplayer={entry.draft ? !!entry.draft.is_multiplayer : !!entry.is_multiplayer}
                           placementRank={placement}
-                          leaguePointsEarned={null}
                           viewLabel={showPublicView ? 'In progress' : viewerHasJoined ? 'Continue Draft' : 'Join Draft'}
                           viewDisabled={showPublicView}
                           onView={() => handleViewLeagueDraft(entry)}
@@ -1094,14 +1100,17 @@ const LeaguePage = () => {
                       const id = entry.draft_id!;
                       const m = draftPickData?.metrics[id];
                       const participants = draftPickData?.participants ?? [];
-                      const placement =
-                        user && m
-                          ? draftPlacementRank(user.id, participants, id, m.byParticipantName)
-                          : null;
-                      const leaguePointsEarned =
-                        user && m
-                          ? draftLeaguePointsByUserId(id, participants, m.byParticipantName)[user.id] ?? null
-                          : null;
+                      // Once the draft counts, its place and number come from the database (the Final Scores page's own
+                      // order). While it waits, neither is shown. A draft too old to have a par keeps its plain placement.
+                      const result = myResults.get(id);
+                      const waiting = result ? waitingLabel(result.state) : null;
+                      const placement = result?.counted
+                        ? result.finish
+                        : waiting
+                          ? null
+                          : user && m
+                            ? draftPlacementRank(user.id, participants, id, m.byParticipantName)
+                            : null;
                       return (
                         <LeagueDraftCard
                           key={entry.id}
@@ -1116,7 +1125,8 @@ const LeaguePage = () => {
                           // when the secondary drafts-table join didn't return a row.
                           isMultiplayer={entry.draft ? !!entry.draft.is_multiplayer : !!entry.is_multiplayer}
                           placementRank={placement}
-                          leaguePointsEarned={leaguePointsEarned}
+                          draftNumber={result?.counted ? result.draft_number : null}
+                          waiting={waiting}
                           viewLabel="View Draft"
                           onView={() => handleViewLeagueDraft(entry)}
                           onDelete={isAdmin ? () => setEntryToDelete(entry) : undefined}
@@ -1129,9 +1139,9 @@ const LeaguePage = () => {
             </div>
           )}
 
-          {mainTab === 'messages' && !isPublic && (
+          {mainTab === 'messages' && (
             <div className="w-full max-w-[768px] self-center">
-              <LeagueMessageBoard leagueId={leagueId!} isAdmin={isAdmin} layout="dashboard" />
+              <LeagueMessageBoard leagueId={leagueId!} isAdmin={isAdmin} canReport={isPublic} layout="dashboard" />
             </div>
           )}
 

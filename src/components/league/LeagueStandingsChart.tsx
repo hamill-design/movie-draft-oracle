@@ -1,23 +1,16 @@
 import React, { useMemo } from 'react';
 import {
   LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip,
-  ResponsiveContainer, Legend,
+  ResponsiveContainer, Legend, ReferenceLine,
 } from 'recharts';
 import type { LeagueDraftEntry, LeagueStanding } from '@/hooks/useLeagues';
 import { getCleanActorName } from '@/lib/utils';
-import {
-  draftLeaguePointsByUserId,
-  type DraftParticipantRow,
-  type LeagueDraftMetricPack,
-} from '@/lib/leagueDraftMetrics';
+import { formatLeagueNumber, runningLeagueNumbers, type LeagueDraftResult } from '@/lib/leagueScore';
 
 interface Props {
   standings: LeagueStanding[];
   completedDrafts: LeagueDraftEntry[];
-  draftPickData: {
-    metrics: Record<string, LeagueDraftMetricPack>;
-    participants: DraftParticipantRow[];
-  } | null;
+  results: LeagueDraftResult[];
   specDraftData: Map<string, { name: string; photo_url: string | null }>;
 }
 
@@ -63,8 +56,9 @@ type ChartRow = {
   themeLabel: string;
   dateLabel: string;
   sortTime: number;
-  pointsEarned: Record<string, number>;
-  [userId: string]: string | number | Record<string, number>;
+  /** Each player's plus/minus in this one draft */
+  draftNumber: Record<string, number>;
+  [userId: string]: string | number | null | Record<string, number>;
 };
 
 type PlayerSeries = {
@@ -143,22 +137,14 @@ const CustomXAxisTick = ({ x, y, payload, rows }: {
   );
 };
 
-function niceYAxisMax(maxScore: number): number {
-  const padded = Math.ceil(maxScore * 1.12);
+/** The axis runs the same distance above and below zero (zero is par), on a round number. */
+function niceYAxisMax(largest: number): number {
+  const padded = largest * 1.15;
+  if (padded <= 2) return 2;
   if (padded <= 5) return 5;
   if (padded <= 10) return 10;
-  if (padded <= 25) return Math.ceil(padded / 5) * 5;
-  if (padded <= 50) return Math.ceil(padded / 10) * 10;
-  return Math.ceil(padded / 25) * 25;
-}
-
-function niceYAxisTicks(max: number): number[] {
-  if (max <= 5) return [5];
-  if (max <= 10) return [5, 10];
-  const step = max <= 25 ? 5 : max <= 50 ? 10 : 25;
-  const ticks: number[] = [];
-  for (let v = step; v <= max; v += step) ticks.push(v);
-  return ticks;
+  if (padded <= 20) return 20;
+  return Math.ceil(padded / 10) * 10;
 }
 
 const CustomYAxisTick = ({ x, y, payload }: {
@@ -166,9 +152,8 @@ const CustomYAxisTick = ({ x, y, payload }: {
   y?: number;
   payload?: { value: number };
 }) => {
-  if (x == null || y == null || payload?.value == null || payload.value === 0) return null;
-  const value = Math.round(payload.value);
-  if (value === 0) return null;
+  if (x == null || y == null || payload?.value == null) return null;
+  const value = payload.value;
   return (
     <text
       x={x}
@@ -179,7 +164,7 @@ const CustomYAxisTick = ({ x, y, payload }: {
       fontSize={11}
       fontFamily="Brockmann, sans-serif"
     >
-      {value}
+      {value > 0 ? `+${value}` : value < 0 ? `−${Math.abs(value)}` : '0'}
     </text>
   );
 };
@@ -206,8 +191,8 @@ const ChartTooltip = ({
       <p className="m-0 font-semibold text-greyscale-blue-100">{row.themeLabel}</p>
       <p className="m-0 mb-2 text-xs text-greyscale-blue-400">{row.dateLabel}</p>
       <ul className="m-0 list-none space-y-1 p-0">
-        {players.map(player => {
-          const earned = row.pointsEarned[player.userId] ?? 0;
+        {players.filter(player => row[player.userId] != null).map(player => {
+          const inDraft = row.draftNumber[player.userId];
           return (
             <li key={player.userId} className="flex items-center justify-between gap-4 text-greyscale-blue-200">
               <span className="flex items-center gap-2 min-w-0">
@@ -219,7 +204,10 @@ const ChartTooltip = ({
                 <span className="truncate">{player.name}</span>
               </span>
               <span className="shrink-0 tabular-nums text-greyscale-blue-100">
-                {earned > 0 ? `+${earned}` : '—'}
+                {formatLeagueNumber(Number(row[player.userId]))}
+                <span className="pl-2 text-greyscale-blue-400">
+                  {inDraft != null ? `${formatLeagueNumber(inDraft)} here` : 'sat out'}
+                </span>
               </span>
             </li>
           );
@@ -232,7 +220,7 @@ const ChartTooltip = ({
 const LeagueStandingsChart: React.FC<Props> = ({
   standings,
   completedDrafts,
-  draftPickData,
+  results,
   specDraftData,
 }) => {
   const { chartRows, players, yAxisMax } = useMemo(() => {
@@ -242,96 +230,55 @@ const LeagueStandingsChart: React.FC<Props> = ({
       color: playerColor(index),
     }));
 
-    const cumulative = new Map<string, number>(
-      playerSeries.map(p => [p.userId, 0]),
-    );
-
     const sortedDrafts = [...completedDrafts]
       .filter(d => d.draft_id && d.draft?.is_complete)
       .sort((a, b) => draftCompletedAt(a) - draftCompletedAt(b));
+    const entryByDraft = new Map(sortedDrafts.map(d => [d.draft_id as string, d]));
 
-    const rows: ChartRow[] = [];
-
-    if (sortedDrafts.length > 0) {
-      const origin: ChartRow = {
-        draftKey: '__start__',
-        themeLabel: '',
-        dateLabel: '',
-        sortTime: draftCompletedAt(sortedDrafts[0]) - 1,
-        pointsEarned: {},
-      };
-      for (const player of playerSeries) {
-        origin[player.userId] = 0;
-      }
-      rows.push(origin);
-    }
-
-    for (const entry of sortedDrafts) {
-      const draftId = entry.draft_id!;
-      const metrics = draftPickData?.metrics[draftId];
-      const participants = draftPickData?.participants ?? [];
-
-      const earned = metrics
-        ? draftLeaguePointsByUserId(draftId, participants, metrics.byParticipantName)
-        : {};
-
-      for (const [userId, pts] of Object.entries(earned)) {
-        if (cumulative.has(userId)) {
-          cumulative.set(userId, (cumulative.get(userId) ?? 0) + pts);
-        }
-      }
-
-      const pointsEarned: Record<string, number> = {};
-      for (const player of playerSeries) {
-        pointsEarned[player.userId] = earned[player.userId] ?? 0;
-      }
-
+    // Each point is a player's standing after that draft: the average of their numbers so far, as the standings work it out.
+    const rows: ChartRow[] = runningLeagueNumbers(sortedDrafts.map(d => d.draft_id as string), results).map(step => {
+      const entry = entryByDraft.get(step.draftId)!;
       const row: ChartRow = {
         draftKey: entry.id,
         themeLabel: draftThemeLabel(entry, specDraftData),
         dateLabel: formatDraftDate(entry),
         sortTime: draftCompletedAt(entry),
-        pointsEarned,
+        draftNumber: step.draftNumber,
       };
       for (const player of playerSeries) {
-        row[player.userId] = cumulative.get(player.userId) ?? 0;
+        row[player.userId] = step.running[player.userId] ?? null;
       }
-      rows.push(row);
-    }
+      return row;
+    });
 
-    const peak = rows.reduce((max, row) => {
-      const rowMax = playerSeries.reduce(
-        (inner, player) => Math.max(inner, Number(row[player.userId] ?? 0)),
-        0,
-      );
-      return Math.max(max, rowMax);
-    }, 0);
+    const largest = rows.reduce((max, row) => playerSeries.reduce(
+      (inner, player) => Math.max(inner, Math.abs(Number(row[player.userId] ?? 0))),
+      max,
+    ), 0);
 
-    return {
-      chartRows: rows,
-      players: playerSeries,
-      maxScore: Math.max(peak, 1),
-      yAxisMax: niceYAxisMax(Math.max(peak, 1)),
-    };
-  }, [standings, completedDrafts, draftPickData, specDraftData]);
+    // A member with no scored draft has no line, so they are left out of the legend too (colours stay by standings place).
+    const drawn = playerSeries.filter(player => rows.some(row => row[player.userId] != null));
+    return { chartRows: rows, players: drawn, yAxisMax: niceYAxisMax(largest) };
+  }, [standings, completedDrafts, results, specDraftData]);
 
-  if (!standings.length || chartRows.length <= 1) return null;
+  if (!standings.length || chartRows.length === 0) return null;
 
   const xAxisTicks = chartRows
     .filter(row => row.themeLabel)
     .map(row => row.draftKey);
 
-  const yAxisTicks = niceYAxisTicks(yAxisMax);
+  const yAxisTicks = [-yAxisMax, -yAxisMax / 2, 0, yAxisMax / 2, yAxisMax];
 
   return (
-    <div className="w-full overflow-visible">
-      <p className="m-0 mb-2 text-[11px] font-medium text-[#9e9ca3] font-brockmann">League pts</p>
+    <div className="w-full overflow-visible border-t border-white/10 pt-6">
+      <p className="m-0 mb-2 text-[11px] font-medium text-[#9e9ca3] font-brockmann">Standing after each draft</p>
       <ResponsiveContainer width="100%" height={300}>
         <LineChart
           data={chartRows}
           margin={{ top: 8, right: 32, bottom: 8, left: 4 }}
         >
-          <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.06)" />
+          <CartesianGrid stroke="rgba(255,255,255,0.06)" />
+          <ReferenceLine y={0} stroke="rgba(255,255,255,0.35)" />
           <XAxis
             dataKey="draftKey"
             ticks={xAxisTicks}
@@ -343,13 +290,12 @@ const LeagueStandingsChart: React.FC<Props> = ({
             padding={{ left: 28, right: 28 }}
           />
           <YAxis
-            domain={[0, yAxisMax]}
+            domain={[-yAxisMax, yAxisMax]}
             ticks={yAxisTicks}
             tick={<CustomYAxisTick />}
             axisLine={false}
             tickLine={false}
             width={40}
-            allowDecimals={false}
           />
         <Tooltip
           content={(
