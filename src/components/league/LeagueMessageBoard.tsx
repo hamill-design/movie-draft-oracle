@@ -1,8 +1,11 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { Send, Trash2, MessageSquare, ChevronDown, ChevronUp } from 'lucide-react';
+import { Send, Trash2, MessageSquare, ChevronDown, ChevronUp, Flag } from 'lucide-react';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { DropdownSelect } from '@/components/ui/dropdown-select';
+import { REPORT_REASONS } from '@/config/publicPlay';
 import { useAuth } from '@/contexts/AuthContext';
 import { useLeagueMessages, type LeagueMessage } from '@/hooks/useLeagues';
 import { useToast } from '@/hooks/use-toast';
@@ -12,14 +15,19 @@ import { cn } from '@/lib/utils';
 const getInitials = (name: string | null | undefined) =>
   !name ? '?' : name.split(' ').map(n => n[0]).join('').toUpperCase().slice(0, 2);
 
+/** The reasons that make sense for something somebody wrote. */
+const MESSAGE_REPORT_REASONS = REPORT_REASONS.filter((r) => ['harassment', 'spam', 'other'].includes(r.value));
+
 // ── Single reply ──────────────────────────────────────────────────────────────
 const Reply: React.FC<{
   msg: LeagueMessage;
   currentUserId?: string;
   isAdmin: boolean;
   onDelete: (id: string) => void;
+  /** Given where messages can be reported (public leagues). Never offered on your own. */
+  onReport?: (id: string) => void;
   layout?: 'default' | 'dashboard';
-}> = ({ msg, currentUserId, isAdmin, onDelete, layout = 'default' }) => {
+}> = ({ msg, currentUserId, isAdmin, onDelete, onReport, layout = 'default' }) => {
   const dash = layout === 'dashboard';
   return (
     <div className="flex gap-3 py-2">
@@ -55,6 +63,19 @@ const Reply: React.FC<{
           {msg.content}
         </p>
       </div>
+      {onReport && msg.user_id !== currentUserId && (
+        <button
+          type="button"
+          onClick={() => onReport(msg.id)}
+          className={cn(
+            'shrink-0 self-start transition-colors mt-0.5',
+            dash ? 'text-[#9EA3A1] hover:text-[#FAFEFF]' : 'text-greyscale-blue-400 hover:text-greyscale-blue-100',
+          )}
+          aria-label="Report reply"
+        >
+          <Flag className="w-3 h-3" />
+        </button>
+      )}
       {(msg.user_id === currentUserId || isAdmin) && (
         <button
           type="button"
@@ -79,9 +100,10 @@ const Post: React.FC<{
   currentUserId?: string;
   isAdmin: boolean;
   onDelete: (id: string) => void;
+  onReport?: (id: string) => void;
   onReply: (parentId: string, content: string) => Promise<boolean>;
   layout?: 'default' | 'dashboard';
-}> = ({ msg, replies, currentUserId, isAdmin, onDelete, onReply, layout = 'default' }) => {
+}> = ({ msg, replies, currentUserId, isAdmin, onDelete, onReport, onReply, layout = 'default' }) => {
   const dash = layout === 'dashboard';
   const [showReplies, setShowReplies] = useState(false);
   const [replyText, setReplyText] = useState('');
@@ -139,6 +161,19 @@ const Post: React.FC<{
             {msg.content}
           </p>
         </div>
+        {onReport && msg.user_id !== currentUserId && (
+          <button
+            type="button"
+            onClick={() => onReport(msg.id)}
+            className={cn(
+              'shrink-0 self-start transition-colors',
+              dash ? 'text-[#9EA3A1] hover:text-[#FAFEFF]' : 'text-greyscale-blue-400 hover:text-greyscale-blue-100',
+            )}
+            aria-label="Report post"
+          >
+            <Flag className="w-4 h-4" />
+          </button>
+        )}
         {(msg.user_id === currentUserId || isAdmin) && (
           <button
             type="button"
@@ -183,6 +218,7 @@ const Post: React.FC<{
                 currentUserId={currentUserId}
                 isAdmin={isAdmin}
                 onDelete={onDelete}
+                onReport={onReport}
                 layout={layout}
               />
             ))}
@@ -249,14 +285,20 @@ const Post: React.FC<{
 interface Props {
   leagueId: string;
   isAdmin: boolean;
+  /** Offer "Report" on other people's messages (public leagues, where members may be strangers). */
+  canReport?: boolean;
   /** Wider league-dashboard styling (composer + thread cards) */
   layout?: 'default' | 'dashboard';
 }
 
-const LeagueMessageBoard: React.FC<Props> = ({ leagueId, isAdmin, layout = 'default' }) => {
+const LeagueMessageBoard: React.FC<Props> = ({ leagueId, isAdmin, canReport = false, layout = 'default' }) => {
   const { user } = useAuth();
   const { toast } = useToast();
-  const { posts, repliesMap, loading, sendMessage, deleteMessage } = useLeagueMessages(leagueId);
+  const { posts, repliesMap, loading, postMessage, reportMessage, deleteMessage } = useLeagueMessages(leagueId);
+  const [reportingId, setReportingId] = useState<string | null>(null);
+  const [reason, setReason] = useState('harassment');
+  const [details, setDetails] = useState('');
+  const [sendingReport, setSendingReport] = useState(false);
   const [newPost, setNewPost] = useState('');
   const [posting, setPosting] = useState(false);
   const bottomRef = useRef<HTMLDivElement>(null);
@@ -275,16 +317,39 @@ const LeagueMessageBoard: React.FC<Props> = ({ leagueId, isAdmin, layout = 'defa
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [loading, posts.length]);
 
+  /** Posts, and says why if it was refused. */
+  const send = async (content: string, parentId?: string) => {
+    const problem = await postMessage(content, parentId);
+    if (problem) toast({ title: problem, variant: 'destructive' });
+    return !problem;
+  };
+
   const handlePost = async () => {
     if (!newPost.trim()) return;
     setPosting(true);
-    const ok = await sendMessage(newPost);
+    const ok = await send(newPost);
     setPosting(false);
-    if (ok) {
-      setNewPost('');
-    } else {
-      toast({ title: 'Could not post message.', variant: 'destructive' });
+    if (ok) setNewPost('');
+  };
+
+  const openReport = (id: string) => {
+    setReason('harassment');
+    setDetails('');
+    setReportingId(id);
+  };
+
+  const submitReport = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!reportingId) return;
+    setSendingReport(true);
+    const problem = await reportMessage(reportingId, reason, details);
+    setSendingReport(false);
+    if (problem) {
+      toast({ title: "Couldn't send the report", description: problem, variant: 'destructive' });
+      return;
     }
+    setReportingId(null);
+    toast({ title: 'Report sent', description: 'Thank you. We review every report.' });
   };
 
   if (loading) {
@@ -354,13 +419,46 @@ const LeagueMessageBoard: React.FC<Props> = ({ leagueId, isAdmin, layout = 'defa
               currentUserId={user?.id}
               isAdmin={isAdmin}
               onDelete={deleteMessage}
-              onReply={(parentId, content) => sendMessage(content, parentId)}
+              onReport={canReport ? openReport : undefined}
+              onReply={(parentId, content) => send(content, parentId)}
               layout={layout}
             />
           ))}
           <div ref={bottomRef} />
         </div>
       )}
+
+      <Dialog open={!!reportingId} onOpenChange={(open) => { if (!open && !sendingReport) setReportingId(null); }}>
+        <DialogContent className="border-[#49474B] bg-[#0E0E0F] text-white sm:max-w-[460px]">
+          <DialogHeader>
+            <DialogTitle className="font-brockmann">Report this message</DialogTitle>
+            <DialogDescription className="font-brockmann text-sm text-[#BDC3C2]">
+              Tell us what is wrong. Reports are private: the person won&apos;t know it was you.
+            </DialogDescription>
+          </DialogHeader>
+          <form onSubmit={submitReport} className="flex flex-col gap-3">
+            <label htmlFor="report-message-reason" className="font-brockmann text-sm font-medium">Reason</label>
+            <DropdownSelect id="report-message-reason" value={reason} onChange={setReason} options={MESSAGE_REPORT_REASONS} />
+            <label htmlFor="report-message-details" className="font-brockmann text-sm font-medium">
+              Details <span className="text-xs text-[#BDC3C2]">(optional)</span>
+            </label>
+            <Textarea
+              id="report-message-details"
+              value={details}
+              onChange={(e) => setDetails(e.target.value)}
+              maxLength={150}
+              rows={3}
+              className="border-[#49474B] bg-[#1D1D1F] font-brockmann text-white"
+            />
+            <div className="flex justify-end gap-2">
+              <Button type="button" variant="outline" onClick={() => setReportingId(null)} className="border-[#49474B] bg-transparent font-brockmann text-white">Cancel</Button>
+              <Button type="submit" disabled={sendingReport} className="bg-[#680AFF] font-brockmann text-white hover:bg-[#794DFF]">
+                {sendingReport ? 'Sending…' : 'Send report'}
+              </Button>
+            </div>
+          </form>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 };

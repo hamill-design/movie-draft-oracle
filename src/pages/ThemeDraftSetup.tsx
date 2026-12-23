@@ -89,7 +89,7 @@ const ThemeDraftSetup = ({ theme }: ThemeDraftSetupProps) => {
     }
   }, [option, navigate]);
 
-  // League drafts are multiplayer-only: league points need a signed-in account per player.
+  // League drafts are multiplayer-only: the standings need a signed-in account per player.
   useEffect(() => {
     if (leagueSetup.enabled) setDraftMode('multiplayer');
   }, [leagueSetup.enabled]);

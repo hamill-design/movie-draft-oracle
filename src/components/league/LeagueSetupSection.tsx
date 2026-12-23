@@ -51,7 +51,7 @@ export const useResetParticipantsOnLeagueSwitch = (
   }, [leagueId, setup.members]);
 };
 
-const IdentityAvatar: React.FC<{ name?: string | null; email?: string | null; avatarUrl?: string | null }> = ({
+export const IdentityAvatar: React.FC<{ name?: string | null; email?: string | null; avatarUrl?: string | null }> = ({
   name,
   email,
   avatarUrl,
@@ -170,7 +170,7 @@ export const LeagueToggleCard: React.FC<{ setup: LeagueSetup }> = ({ setup }) =>
             )
           )}
           <p className="text-greyscale-blue-400 text-xs leading-5 m-0">
-            League drafts are online multiplayer, so each player&apos;s account can earn league points.
+            League drafts are online multiplayer, so each player&apos;s account can count in the league standings.
           </p>
           {hasPublicLeagues && (
             <p className="text-greyscale-blue-400 text-xs leading-5 m-0">
@@ -186,7 +186,7 @@ export const LeagueToggleCard: React.FC<{ setup: LeagueSetup }> = ({ setup }) =>
 
 /**
  * The selected league's members as toggle buttons, plus a summary of who will
- * earn league points. Members stay in this section (selected = invited); the
+ * count in the standings. Members stay in this section (selected = invited); the
  * Participants list is only for the host and typed-in emails. Renders nothing
  * until a league is selected.
  */
@@ -280,11 +280,11 @@ export const LeagueMemberPicker: React.FC<{
           </p>
           {summary.notMembers.length > 0 && (
             <p className="m-0 mt-1 text-amber-300">
-              Won&apos;t earn league points: {summary.notMembers.map((p) => p.name).join(', ')}
+              Won&apos;t count in the standings: {summary.notMembers.map((p) => p.name).join(', ')}
             </p>
           )}
           {summary.aiCount > 0 && (
-            <p className="m-0 mt-1 text-greyscale-blue-400">AI players don&apos;t earn league points.</p>
+            <p className="m-0 mt-1 text-greyscale-blue-400">AI players don&apos;t count in the standings.</p>
           )}
         </div>
       )}

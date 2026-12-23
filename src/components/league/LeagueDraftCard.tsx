@@ -8,6 +8,7 @@ import { cn, getCleanActorName } from '@/lib/utils';
 import { format } from 'date-fns';
 import type { LeagueDraftEntry } from '@/hooks/useLeagues';
 import { placementOrdinalLabel } from '@/lib/leagueDraftMetrics';
+import { formatLeagueNumber } from '@/lib/leagueScore';
 
 type SpecInfo = { name: string; photo_url: string | null } | undefined;
 
@@ -36,8 +37,10 @@ export type LeagueDraftCardProps = {
   onView: () => void;
   /** 1-based; null = hide placement row (scheduled / not a participant) */
   placementRank?: number | null;
-  /** F1 league points earned in this draft (e.g. 10 for 1st place) */
-  leaguePointsEarned?: number | null;
+  /** Your plus/minus against par in this draft; null until the draft counts */
+  draftNumber?: number | null;
+  /** A finished draft that does not count yet: what it is waiting for */
+  waiting?: 'Scoring' | 'Voting open' | null;
   viewLabel: string;
   /** Scheduled rows only: when false, primary action is disabled (non-admins). Defaults to true. */
   canEditSchedule?: boolean;
@@ -69,7 +72,8 @@ export const LeagueDraftCard: React.FC<LeagueDraftCardProps> = ({
   isMultiplayer,
   onView,
   placementRank,
-  leaguePointsEarned,
+  draftNumber,
+  waiting = null,
   viewLabel,
   canEditSchedule = true,
   viewDisabled = false,
@@ -98,8 +102,7 @@ export const LeagueDraftCard: React.FC<LeagueDraftCardProps> = ({
   // alphabetical tiebreaking) and shouldn't be shown.
   const showPlacement =
     !isScheduled && isComplete && placementRank != null && placementRank > 0;
-  const showPointsEarned =
-    showPlacement && isComplete && leaguePointsEarned != null && leaguePointsEarned > 0;
+  const showDraftNumber = showPlacement && draftNumber != null;
 
   // Show right column if: non-scheduled (always), admin on scheduled, or non-admin with onDetails handler
   const showSchedulePrimary = !isScheduled || canEditSchedule || !!onDetails;
@@ -166,6 +169,11 @@ export const LeagueDraftCard: React.FC<LeagueDraftCardProps> = ({
               {isComplete && (
                 <div className="flex items-center justify-start rounded-full bg-teal-500 px-3 py-1">
                   <span className="text-xs font-semibold leading-4 text-greyscale-purp-850 font-brockmann">Complete</span>
+                </div>
+              )}
+              {isComplete && waiting && (
+                <div className="flex items-center justify-start rounded-full bg-amber-500/20 px-3 py-1 outline outline-1 outline-amber-500/40">
+                  <span className="text-xs font-semibold leading-4 text-amber-200 font-brockmann">{waiting}</span>
                 </div>
               )}
               {!isComplete && !isScheduled && (
@@ -246,10 +254,10 @@ export const LeagueDraftCard: React.FC<LeagueDraftCardProps> = ({
                 {placementOrdinalLabel(placementRank)}
               </div>
             </div>
-            {showPointsEarned && (
+            {showDraftNumber && (
               <div className="flex flex-col items-end justify-start">
-                <div className="text-right text-[32px] font-bold leading-9 tracking-wide font-brockmann text-greyscale-blue-100">
-                  +{leaguePointsEarned}
+                <div className="text-right text-[32px] font-bold leading-9 tracking-wide tabular-nums font-brockmann text-greyscale-blue-100">
+                  {formatLeagueNumber(Number(draftNumber))}
                 </div>
               </div>
             )}

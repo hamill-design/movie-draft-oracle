@@ -75,7 +75,7 @@ const faqs: { question: string; answer: string }[] = [
   {
     question: 'What is a Movie Drafter league?',
     answer:
-      'A league is a standing, invite-only group that runs as many drafts as it wants over time. Every completed draft awards league points by finishing position (10 for 1st, 7 for 2nd, 5 for 3rd, 3 for 4th, 2 for 5th, 1 for everyone else), and those points add up into shared league standings, with total movie score as the tiebreaker.',
+      'A league is a standing group (private and invite-only, or public) that runs as many drafts as it wants over time. Every draft is measured against par, the score a draft like it is expected to earn, and your league standing is your average plus or minus across the drafts you play.',
   },
   {
     question: 'How do league seasons work?',

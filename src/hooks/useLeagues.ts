@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback, useRef, useMemo } from 'react';
+import type { LeagueDraftResult } from '@/lib/leagueScore';
 import { supabase } from '@/integrations/supabase/client';
 import { useAuth } from '@/contexts/AuthContext';
 import { type Quarter, getQuarter, currentQuarter, quarterId, compareQuartersDesc } from '@/lib/seasons';
@@ -69,6 +70,14 @@ export interface MyLeagueRequest {
   retry_at: string | null;
 }
 
+/** One person in a public league's member list (what list_public_league_members returns). Public name and picture only: never an email, never an id. */
+export interface PublicLeagueMember {
+  public_name: string;
+  avatar_url: string | null;
+  is_admin: boolean;
+  joined_at: string;
+}
+
 /** Someone waiting to be let into a league (what list_league_join_requests returns, to the admin only). */
 export interface LeagueJoinRequest {
   user_id: string;
@@ -112,11 +121,16 @@ export interface LeagueStanding {
   user_id: string;
   display_name: string | null;
   photo_url: string | null;
+  /** Drafts that count so far */
   draft_count: number;
-  /** F1-style position points (10/7/5/3/2/1 per draft finish) */
-  total_score: number;
-  /** Raw movie score sum — used as tiebreaker, shown as secondary info */
-  raw_score: number;
+  /** Finished drafts still waiting for a score or for voting to close */
+  scoring_count: number;
+  movies_counted: number;
+  /** Average plus/minus against par, weighted by movies. Null until a draft counts. */
+  league_number: number | null;
+  wins: number;
+  /** Under 20 counted movies: listed below players who have them */
+  provisional: boolean;
   rank: number;
 }
 
@@ -232,6 +246,17 @@ export const useUserLeagues = () => {
 
 // ── Single league ────────────────────────────────────────────────────────────
 
+/** Reads again when someone signs in or out while the page is open, so it never keeps the old person's answer. */
+const useRefetchOnUserChange = (refetch: () => void) => {
+  const userId = useAuth().user?.id ?? null;
+  const previous = useRef(userId);
+  useEffect(() => {
+    if (previous.current === userId) return;
+    previous.current = userId;
+    refetch();
+  }, [userId, refetch]);
+};
+
 export const useLeague = (leagueId: string | undefined) => {
   const [league, setLeague] = useState<League | null>(null);
   const [loading, setLoading] = useState(true);
@@ -266,6 +291,8 @@ export const useLeague = (leagueId: string | undefined) => {
     };
   }, [leagueId]);
 
+  useRefetchOnUserChange(refetch);
+
   return { league, loading, refetch };
 };
 
@@ -274,12 +301,17 @@ export const useLeague = (leagueId: string | undefined) => {
 /** The list on the /league page: public leagues, busy ones first. `null` while loading. Works signed out. */
 export const usePublicLeagues = (limit = 24) => {
   const [leagues, setLeagues] = useState<PublicLeagueCard[] | null>(null);
+  // The answer says whether you're a member, so it is read again when you sign in or out.
+  const userId = useAuth().user?.id ?? null;
+  const latest = useRef(0);
 
   const load = useCallback(async () => {
+    const ask = ++latest.current;
     const { data, error } = await (supabase as any).rpc('list_public_leagues', { p_limit: limit });
+    if (ask !== latest.current) return;
     // A hiccup (or public leagues not installed yet) shows the empty state rather than an error.
     setLeagues(error || !Array.isArray(data) ? [] : (data as PublicLeagueCard[]));
-  }, [limit]);
+  }, [limit, userId]);
 
   useEffect(() => { load(); }, [load]);
   return { leagues, reload: load };
@@ -289,13 +321,17 @@ export const usePublicLeagues = (limit = 24) => {
 export const usePublicLeague = (leagueId: string | undefined) => {
   const [info, setInfo] = useState<PublicLeagueInfo | null>(null);
   const [loading, setLoading] = useState(true);
+  const userId = useAuth().user?.id ?? null;
+  const latest = useRef(0);
 
   const load = useCallback(async () => {
     if (!leagueId) { setInfo(null); setLoading(false); return; }
+    const ask = ++latest.current;
     const { data, error } = await (supabase as any).rpc('get_public_league', { p_league: leagueId });
+    if (ask !== latest.current) return;
     setInfo(error || !data ? null : (data as PublicLeagueInfo));
     setLoading(false);
-  }, [leagueId]);
+  }, [leagueId, userId]);
 
   useEffect(() => {
     setLoading(true);
@@ -412,6 +448,30 @@ export const usePublicLeagueDrafts = (leagueId: string | undefined, enabled: boo
   return { drafts, loading };
 };
 
+/** Who is in a public league, for someone who is not a member (members read their own list from useLeagueMembers). */
+export const usePublicLeagueMembers = (leagueId: string | undefined, enabled: boolean) => {
+  const [members, setMembers] = useState<PublicLeagueMember[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    if (!leagueId || !enabled) { setMembers([]); setLoading(false); return; }
+    let cancelled = false;
+    setLoading(true);
+    (supabase as any)
+      .rpc('list_public_league_members', { p_league: leagueId })
+      .then(({ data, error }: { data: PublicLeagueMember[] | null; error: unknown }) => {
+        if (cancelled) return;
+        setFailed(!!error || !Array.isArray(data));
+        setMembers(error || !Array.isArray(data) ? [] : data);
+        setLoading(false);
+      });
+    return () => { cancelled = true; };
+  }, [leagueId, enabled]);
+
+  return { members, loading, failed };
+};
+
 // ── League members ───────────────────────────────────────────────────────────
 
 export const useLeagueMembers = (leagueId: string | undefined) => {
@@ -470,6 +530,8 @@ export const useLeagueMembers = (leagueId: string | undefined) => {
     return () => { channelRef.current?.unsubscribe(); };
   }, [leagueId, fetchMembers]);
 
+  useRefetchOnUserChange(fetchMembers);
+
   return { members, loading, refetch: fetchMembers };
 };
 
@@ -481,10 +543,10 @@ export const useLeagueStandings = (leagueId: string | undefined) => {
 
   useEffect(() => {
     if (!leagueId) { setLoading(false); return; }
-    supabase.from('league_standings').select('*').eq('league_id', leagueId)
+    (supabase as any).from('league_par_standings').select('*').eq('league_id', leagueId)
       .order('rank', { ascending: true })
-      .then(({ data }) => {
-        setStandings((data as unknown as LeagueStanding[]) ?? []);
+      .then(({ data }: { data: unknown }) => {
+        setStandings((data as LeagueStanding[]) ?? []);
         setLoading(false);
       });
   }, [leagueId]);
@@ -501,13 +563,13 @@ export const useLeagueSeasonStandings = (leagueId: string | undefined, quarter: 
   useEffect(() => {
     if (!leagueId || !quarter) { setStandings([]); setLoading(false); return; }
     setLoading(true);
-    supabase.from('league_season_standings').select('*')
+    (supabase as any).from('league_season_par_standings').select('*')
       .eq('league_id', leagueId)
       .eq('season_year', quarter.year)
       .eq('season_quarter', quarter.quarter)
       .order('rank', { ascending: true })
-      .then(({ data }) => {
-        setStandings((data as unknown as LeagueSeasonStanding[]) ?? []);
+      .then(({ data }: { data: unknown }) => {
+        setStandings((data as LeagueSeasonStanding[]) ?? []);
         setLoading(false);
       });
   }, [leagueId, quarter?.year, quarter?.quarter]);
@@ -515,11 +577,30 @@ export const useLeagueSeasonStandings = (leagueId: string | undefined, quarter: 
   return { standings, loading };
 };
 
+// ── Per-draft results (each member's number and place in each league draft) ──
+
+export const useLeagueDraftResults = (leagueId: string | undefined, draftsKey: string) => {
+  const [results, setResults] = useState<LeagueDraftResult[]>([]);
+
+  useEffect(() => {
+    if (!leagueId) { setResults([]); return; }
+    let cancelled = false;
+    (supabase as any).from('league_draft_results').select('*').eq('league_id', leagueId)
+      .then(({ data }: { data: unknown }) => {
+        if (!cancelled) setResults((data as LeagueDraftResult[]) ?? []);
+      });
+    return () => { cancelled = true; };
+    // draftsKey: read again when the league's list of drafts changes (one added, or one just finished)
+  }, [leagueId, draftsKey]);
+
+  return results;
+};
+
 // ── Seasons (universal calendar quarters, computed from draft dates) ─────────
 
 /**
  * Derives the set of quarters a league's drafts fall into — a draft's quarter
- * is COALESCE(scheduled_at, draft.created_at), mirroring league_season_standings.
+ * is COALESCE(scheduled_at, draft.created_at), mirroring league_season_par_standings.
  * Always includes the current quarter, even if it has no drafts yet.
  */
 export const useLeagueQuarters = (drafts: LeagueDraftEntry[]) => {
@@ -635,6 +716,8 @@ export const useLeagueDrafts = (leagueId: string | undefined) => {
     };
   }, [leagueId, fetchDrafts]);
 
+  useRefetchOnUserChange(fetchDrafts);
+
   return { drafts, loading, refetch: fetchDrafts };
 };
 
@@ -703,16 +786,29 @@ export const useLeagueMessages = (leagueId: string | undefined) => {
     };
   }, [leagueId, fetchMessages]);
 
-  const sendMessage = async (content: string, parentId?: string): Promise<boolean> => {
-    if (!user || !leagueId) return false;
+  /** Posts a message or a reply. Returns null when it went through, otherwise what to tell the person. */
+  const postMessage = async (content: string, parentId?: string): Promise<string | null> => {
+    if (!user || !leagueId) return 'Sign in to post.';
     const { error } = await supabase.from('league_messages').insert({
       league_id: leagueId,
       user_id: user.id,
       content: content.trim(),
       parent_id: parentId ?? null,
     });
-    if (!error) fetchMessages();
-    return !error;
+    if (!error) { fetchMessages(); return null; }
+    // P0001 is the database's own wording (posting too fast, suspended); anything else is not meant for people.
+    return error.code === 'P0001' ? error.message : 'Could not post message.';
+  };
+
+  /** Reports someone else's message to the site's reports page. Returns null when sent, otherwise what went wrong. */
+  const reportMessage = async (messageId: string, reason: string, details: string): Promise<string | null> => {
+    const { error } = await (supabase as any).rpc('report_league_message', {
+      p_message: messageId,
+      p_reason: reason,
+      p_details: details.trim() || null,
+    });
+    if (!error) return null;
+    return error.code === 'P0001' ? error.message : 'Please try again.';
   };
 
   const deleteMessage = async (messageId: string): Promise<boolean> => {
@@ -730,7 +826,7 @@ export const useLeagueMessages = (leagueId: string | undefined) => {
     return acc;
   }, {});
 
-  return { posts, repliesMap, loading, sendMessage, deleteMessage, refetch: fetchMessages };
+  return { posts, repliesMap, loading, postMessage, reportMessage, deleteMessage, refetch: fetchMessages };
 };
 
 // ── Pending invites for current user ────────────────────────────────────────

@@ -4,6 +4,7 @@
 //   supabase/migrations/20261214110000_public_leagues_identity.sql     standings views, get_league_profiles, invites
 //   supabase/migrations/20261214120000_public_leagues_drafts_chat.sql  draft start v9, members cannot attach drafts, no chat
 //   supabase/migrations/20261215100000_public_leagues_join_requests.sql join by request: ask, admin approves or declines
+//   supabase/migrations/20261223100000_public_league_chat.sql           members-only message board, reporting
 //
 // The league tables, their rules (by their live names) and the real helper, invite, trigger, standings and draft-start
 // functions come from helpers.mjs (loadLeagueFixture), so "before" shows the real problem and "after" shows it gone.
@@ -1248,20 +1249,123 @@ describe('attaching drafts and chat in a public league', () => {
     }
   });
 
-  test('members can chat in a private league and cannot post in a public one; old messages stay readable by members', async () => {
-    const post = (who, league) => asUser(db, who, () => q(db, `INSERT INTO public.league_messages (league_id, user_id, content) VALUES ($1, $2, 'hi') RETURNING id`, [league, who.id]));
-    await post(member, privateLeague);
-    await assert.rejects(post(member, publicLeague), /row-level security/);
-    await assert.rejects(post(admin, publicLeague), /row-level security/, 'not even the admin');
+  const post = (who, league, content = 'hi', parent = null) => asUser(db, who, () => q(db,
+    `INSERT INTO public.league_messages (league_id, user_id, content, parent_id) VALUES ($1, $2, $3, $4) RETURNING id`,
+    [league, who.id, content, parent])).then((rows) => rows[0].id);
+  const read = (who, league) => asUser(db, who, () => q(db, `SELECT content FROM public.league_messages WHERE league_id = $1`, [league]));
+  const report = (who, message, reason = 'harassment', details = null) =>
+    asUser(db, who, () => rpcJson(db, 'report_league_message', message, reason, details));
+  const resolve = async (reportId, status) => q(db, `UPDATE public.player_reports SET status = $2 WHERE id = $1`, [reportId, status]);
+  const reportsFor = (message) => q(db, `SELECT * FROM public.player_reports WHERE message_id = $1`, [message]);
 
-    // A league with chat history that is flipped to public: the history stays, for members only.
-    const league = await newLeague(db, admin, 'History league', { members: [member] });
-    await q(db, `INSERT INTO public.league_messages (league_id, user_id, content) VALUES ($1, $2, 'from before')`, [league, member.id]);
-    await asUser(db, admin, () => rpcJson(db, 'set_league_visibility', league, 'public'));
-    assert.equal((await asUser(db, member, () => q(db, `SELECT content FROM public.league_messages WHERE league_id = $1`, [league]))).length, 1);
+  test('members can post in both kinds of league; outsiders and signed-out visitors can neither read nor post', async () => {
     const outsider = await person(db, 'ChatOutsider', { publicName: 'Chat_Outsider' });
-    assert.deepEqual(await asUser(db, outsider, () => q(db, `SELECT content FROM public.league_messages WHERE league_id = $1`, [league])), []);
-    assert.deepEqual(await asAnon(db, () => q(db, `SELECT content FROM public.league_messages WHERE league_id = $1`, [league])), []);
+    for (const league of [publicLeague, privateLeague]) {
+      await post(member, league, 'from a member');
+      await post(admin, league, 'from the admin');
+      assert.equal((await read(member, league)).length, 2);
+      assert.deepEqual(await read(outsider, league), []);
+      assert.deepEqual(await asAnon(db, () => q(db, `SELECT content FROM public.league_messages WHERE league_id = $1`, [league])), []);
+      await assert.rejects(post(outsider, league), /row-level security/);
+    }
+  });
+
+  test('a stray open rule cannot widen who reads or posts', async () => {
+    const league = await newLeague(db, admin, 'Drift league', { members: [member], visibility: 'public' });
+    await post(member, league, 'secret');
+    const outsider = await person(db, 'Drifter', { publicName: 'Drift_Er' });
+    await db.exec(`CREATE POLICY tmp_read ON public.league_messages FOR SELECT USING (true);
+                   CREATE POLICY tmp_post ON public.league_messages FOR INSERT WITH CHECK (true)`);
+    try {
+      assert.deepEqual(await read(outsider, league), []);
+      await assert.rejects(post(outsider, league), /row-level security/);
+    } finally {
+      await db.exec(`DROP POLICY tmp_read ON public.league_messages; DROP POLICY tmp_post ON public.league_messages`);
+    }
+  });
+
+  test('someone removed from the league stops seeing the messages', async () => {
+    const leaver = await person(db, 'Leaver', { publicName: 'Lea_Ver' });
+    const league = await newLeague(db, admin, 'Leaving league', { members: [leaver], visibility: 'public' });
+    await post(leaver, league);
+    await q(db, `DELETE FROM public.league_members WHERE league_id = $1 AND user_id = $2`, [league, leaver.id]);
+    assert.deepEqual(await read(leaver, league), []);
+    await assert.rejects(post(leaver, league), /row-level security/);
+  });
+
+  test('a message cannot be edited or moved, and a reply stays in its own league', async () => {
+    const mine = await post(member, privateLeague, 'original');
+    const stranger = await newLeague(db, await person(db, 'Elsewhere'), 'Not my league', { visibility: 'public' });
+    await asUser(db, member, () => q(db, `UPDATE public.league_messages SET content = 'edited', league_id = $2 WHERE id = $1`, [mine, stranger]));
+    const [row] = await q(db, `SELECT content, league_id FROM public.league_messages WHERE id = $1`, [mine]);
+    assert.deepEqual(row, { content: 'original', league_id: privateLeague });
+    await assert.rejects(post(member, publicLeague, 'reply', mine), /not there anymore/);
+    await post(member, privateLeague, 'reply', mine);
+  });
+
+  test('the time on a message is the server time, whatever the screen sends', async () => {
+    const [row] = await asUser(db, member, () => q(db,
+      `INSERT INTO public.league_messages (league_id, user_id, content, created_at) VALUES ($1, $2, 'old', '2001-01-01') RETURNING created_at`,
+      [publicLeague, member.id]));
+    assert.ok(new Date(row.created_at).getFullYear() > 2001);
+  });
+
+  test('public league: 20 messages in 10 minutes, then wait. Private leagues have no limit', async () => {
+    const chatty = await person(db, 'Chatty', { publicName: 'Chat_Ty' });
+    const league = await newLeague(db, admin, 'Busy league', { members: [chatty], visibility: 'public' });
+    const home = await newLeague(db, admin, 'Home league', { members: [chatty] });
+    for (let i = 0; i < 20; i++) await post(chatty, league);
+    await assert.rejects(post(chatty, league), /posting very quickly/);
+    for (let i = 0; i < 21; i++) await post(chatty, home);
+  });
+
+  test('a suspended player cannot post in a public league', async () => {
+    const banned = await person(db, 'Banned', { publicName: 'Ban_Ned' });
+    const league = await newLeague(db, admin, 'Strict league', { members: [banned], visibility: 'public' });
+    await q(db, `UPDATE public.profiles SET is_banned = true WHERE id = $1`, [banned.id]);
+    await assert.rejects(post(banned, league), /suspended/);
+    await q(db, `UPDATE public.profiles SET banned_until = now() - interval '1 day' WHERE id = $1`, [banned.id]);
+    await post(banned, league);
+  });
+
+  test('a member can report a message once; the report keeps the text', async () => {
+    const id = await post(admin, publicLeague, 'something rude');
+    await report(member, id, 'harassment', 'please look');
+    await report(member, id, 'spam');
+    const rows = await reportsFor(id);
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].reported_id, admin.id);
+    assert.equal(rows[0].reporter_id, member.id);
+    assert.match(rows[0].details, /Public chat league: something rude \(Reporter added: please look\)/);
+  });
+
+  test('a very long message and note still fit in a report', async () => {
+    const id = await post(admin, publicLeague, 'x'.repeat(2000));
+    await report(member, id, 'spam', 'y'.repeat(400));
+    const [row] = await reportsFor(id);
+    assert.ok(row.details.length <= 500);
+    assert.match(row.details, /Reporter added: y{150}\)$/);
+  });
+
+  test('no reporting your own message, from outside the league, signed out, or without a reason', async () => {
+    const id = await post(member, publicLeague, 'mine');
+    const outsider = await person(db, 'Snoop', { publicName: 'Sn_Oop' });
+    await assert.rejects(report(member, id), /cannot report yourself/);
+    await assert.rejects(report(outsider, id), /not there anymore/);
+    await assert.rejects(asAnon(db, () => rpcJson(db, 'report_league_message', id, 'spam', null)), /permission denied/);
+    await assert.rejects(report(admin, id, 'cheating'), /Choose a reason/);
+    assert.deepEqual(await reportsFor(id), []);
+  });
+
+  test('warn or ban on a message report removes the message; dismiss keeps it', async () => {
+    for (const [status, left] of [['dismissed', 1], ['warned', 0], ['banned', 0]]) {
+      const id = await post(member, publicLeague, `will be ${status}`);
+      await report(admin, id);
+      const [r] = await reportsFor(id);
+      await resolve(r.id, status);
+      assert.equal((await q(db, `SELECT count(*)::int AS n FROM public.league_messages WHERE id = $1`, [id]))[0].n, left, status);
+      assert.match((await reportsFor(id))[0].details, /will be/, 'the report still says what was written');
+    }
   });
 });
 

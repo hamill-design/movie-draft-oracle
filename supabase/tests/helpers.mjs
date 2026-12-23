@@ -617,11 +617,51 @@ export const PUBLIC_LEAGUE_MIGRATIONS = {
   B: '20261214110000_public_leagues_identity.sql',
   C: '20261214120000_public_leagues_drafts_chat.sql',
   D: '20261215100000_public_leagues_join_requests.sql',
+  E: '20261223100000_public_league_chat.sql',
 };
 
-/** Load the public leagues migrations (default: all four, in order). */
-export async function loadPublicLeagues(db, steps = ['A', 'B', 'C', 'D']) {
+/** Load the public leagues migrations (default: all five, in order). */
+export async function loadPublicLeagues(db, steps = ['A', 'B', 'C', 'D', 'E']) {
   for (const s of steps) await db.exec(readMigration(PUBLIC_LEAGUE_MIGRATIONS[s]));
   // Test-the-tests hook: break something on purpose, then confirm the tests notice.
   if (process.env.MUTATE_LEAGUES_SQL) await db.exec(process.env.MUTATE_LEAGUES_SQL);
+}
+
+
+// ── League scoring (par-based plus/minus) ──────────────────────────────────────────────────────────────────────────
+
+export const LEAGUE_SCORING_MIGRATION = '20261217110000_league_scoring_foundation.sql';
+export const LEAGUE_SCORING_VIEWS_MIGRATION = '20261222100000_league_scoring_views_state.sql';
+
+/**
+ * What the scoring migration reads that the small fixture does not have: the saved ratings on picks (the Final Scores page
+ * re-scores from these) and the votes table. Same names and types as live.
+ */
+export async function loadScoringFixture(db) {
+  await db.exec(`
+    ALTER TABLE public.draft_picks
+      ADD COLUMN IF NOT EXISTS movie_budget bigint,
+      ADD COLUMN IF NOT EXISTS movie_revenue bigint,
+      ADD COLUMN IF NOT EXISTS rt_critics_score integer,
+      ADD COLUMN IF NOT EXISTS metacritic_score integer,
+      ADD COLUMN IF NOT EXISTS imdb_rating numeric(3,1),
+      ADD COLUMN IF NOT EXISTS oscar_status text DEFAULT 'none';
+    CREATE TABLE IF NOT EXISTS public.draft_votes (
+      id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+      draft_id uuid NOT NULL REFERENCES public.drafts(id) ON DELETE CASCADE,
+      voter_user_id uuid,
+      voter_guest_session_id uuid,
+      voted_participant_id uuid,
+      voted_player_name text,
+      created_at timestamptz NOT NULL DEFAULT now()
+    );
+    GRANT ALL ON public.draft_votes TO anon, authenticated, service_role;
+  `);
+}
+
+/** The scoring migration itself (and the test-the-tests hook: MUTATE_SCORING_SQL breaks something on purpose after it loads). */
+export async function loadLeagueScoring(db) {
+  await db.exec(readMigration(LEAGUE_SCORING_MIGRATION));
+  await db.exec(readMigration(LEAGUE_SCORING_VIEWS_MIGRATION));
+  if (process.env.MUTATE_SCORING_SQL) await db.exec(process.env.MUTATE_SCORING_SQL);
 }
